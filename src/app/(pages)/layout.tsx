@@ -2,7 +2,13 @@
 
 import AuthGuard from "@/components/AuthGuard";
 import NetworkStatus from "@/components/NetworkStatus";
+import NotificationsModal from "@/components/NotificationsModal";
 import { auth, db } from "@/lib/firebase/firebase";
+import {
+  getRequestProductNotificationsService,
+  RESTOCK_NOTIFICATION_TYPES,
+} from "@/lib/service/notifications/getRequestProductNotificationsService";
+import { getTransferNotificationsCountService } from "@/lib/service/notifications/getTransferNotificationsCountService";
 import { UserData } from "@/types/user";
 import { onAuthStateChanged, signOut, User } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
@@ -23,7 +29,14 @@ import {
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ReactElement, ReactNode, useEffect, useRef, useState } from "react";
+import {
+  ReactElement,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import UserModal from "./user/userModal";
 
 interface PagesLayoutProps {
@@ -52,20 +65,20 @@ export default function PagesLayout({
   const rawPathname = usePathname();
   const pathname = rawPathname ?? "";
 
-  // Etat pour réduire/agrandir la sidebar
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
 
-  // Etat du menu déroulant Profil dans le header
   const [isProfileMenuOpen, setIsProfileMenuOpen] = useState<boolean>(false);
   const profileMenuRef = useRef<HTMLDivElement>(null);
 
-  // Etat pour l'ouverture de la modale de modification de profil
+  const [isNotificationsOpen, setIsNotificationsOpen] =
+    useState<boolean>(false);
   const [isEditProfileOpen, setIsEditProfileOpen] = useState<boolean>(false);
 
-  // Etat pour stocker les informations de l'admin connecté
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [userData, setUserData] = useState<UserData | null>(null);
+  const [badgeCount, setBadgeCount] = useState<number>(0);
 
+  // Charge le profil de l'utilisateur connecté depuis Firestore
   const fetchUserProfile = async (uid: string) => {
     try {
       const docRef = doc(db, "users", uid);
@@ -78,21 +91,91 @@ export default function PagesLayout({
     }
   };
 
+  // Récupère et additionne le compteur RESTOCK et le compteur de transferts (`isReadWeb: false`)
+  const fetchNotificationsCount = useCallback(
+    async (activeUser?: User | null) => {
+      try {
+        const targetUser = activeUser ?? auth.currentUser;
+        if (!targetUser) {
+          setBadgeCount(0);
+          return;
+        }
+
+        const [restockRes, transferCountRes] = await Promise.all([
+          getRequestProductNotificationsService(RESTOCK_NOTIFICATION_TYPES),
+          getTransferNotificationsCountService(),
+        ]);
+
+        // Vérifie que la session est toujours active après les requêtes réseau
+        if (!auth.currentUser) {
+          setBadgeCount(0);
+          return;
+        }
+
+        const restockCount = Number(restockRes?.count ?? 0);
+        const transferCount = Number(transferCountRes?.count ?? 0);
+
+        const safeRestock = Number.isNaN(restockCount)
+          ? 0
+          : Math.max(0, restockCount);
+        const safeTransfer = Number.isNaN(transferCount)
+          ? 0
+          : Math.max(0, transferCount);
+
+        setBadgeCount(safeRestock + safeTransfer);
+      } catch (error) {
+        console.error("Erreur chargement compteur notifications :", error);
+      }
+    },
+    [],
+  );
+
+  // Synchronise le compteur à chaque changement d'état Firebase Auth
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (user) {
         setCurrentUser(user);
         await fetchUserProfile(user.uid);
+        await fetchNotificationsCount(user);
       } else {
         setCurrentUser(null);
         setUserData(null);
+        setBadgeCount(0);
       }
     });
 
     return () => unsubscribe();
-  }, []);
+  }, [fetchNotificationsCount]);
 
-  // Fermer le menu déroulant au clic à l'extérieur
+  // Rafraîchit le badge lors d'un changement de route
+  useEffect(() => {
+    if (currentUser) {
+      fetchNotificationsCount(currentUser);
+    }
+  }, [pathname, currentUser, fetchNotificationsCount]);
+
+  // Écoute les événements globaux de mise à jour (y compris marquage `isReadWeb: true` des transferts)
+  useEffect(() => {
+    const handleRefresh = () => {
+      if (auth.currentUser) {
+        fetchNotificationsCount(auth.currentUser);
+      }
+    };
+
+    window.addEventListener("notifications-updated", handleRefresh);
+    window.addEventListener("restock-requests-updated", handleRefresh);
+    window.addEventListener("transfer-notifications-updated", handleRefresh);
+    return () => {
+      window.removeEventListener("notifications-updated", handleRefresh);
+      window.removeEventListener("restock-requests-updated", handleRefresh);
+      window.removeEventListener(
+        "transfer-notifications-updated",
+        handleRefresh,
+      );
+    };
+  }, [fetchNotificationsCount]);
+
+  // Ferme le menu profil si l'utilisateur clique en dehors
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (
@@ -111,14 +194,12 @@ export default function PagesLayout({
     router.replace("/login");
   };
 
-  // Récupérer l'URL de la photo
   const avatarUrl =
     currentUser?.photoURL ||
     (userData as any)?.photoUrl ||
     (userData as any)?.photoURL ||
     (userData as any)?.photo;
 
-  // Calculer les initiales si pas de photo
   const displayName = userData?.name || currentUser?.displayName || "Admin";
   const initials = displayName
     .split(" ")
@@ -127,7 +208,6 @@ export default function PagesLayout({
     .substring(0, 2)
     .toUpperCase();
 
-  // Objet `UserData` complet pour satisfaire l'interface TypeScript
   const formattedUserData: UserData | null = currentUser
     ? {
         idUser: currentUser.uid,
@@ -152,6 +232,7 @@ export default function PagesLayout({
                 src="/rhum_betsileo.jpg"
                 alt="Logo Rhum du Betsileo"
                 fill
+                sizes="36px"
                 className="object-cover"
               />
             </div>
@@ -162,12 +243,33 @@ export default function PagesLayout({
             </h1>
           </div>
 
-          {/* NetworkStatus + Notifications + Profil Admin */}
+          {/* NetworkStatus + Modale Notifications + Profil Admin */}
           <div className="flex items-center gap-4">
             <NetworkStatus />
             <div className="h-4 w-px bg-slate-200" />
-            <button className="relative p-2 text-slate-500 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition">
-              <Bell className="w-5 h-5" />
+
+            {/* Cloche ouvrant NotificationsModal avec badge rouge combiné */}
+            <button
+              type="button"
+              onClick={() => {
+                setIsProfileMenuOpen(false);
+                setIsNotificationsOpen(true);
+              }}
+              title="Notifications"
+              className="relative inline-flex items-center gap-1.5 px-2.5 py-2 text-slate-600 hover:text-blue-600 hover:bg-slate-100 rounded-lg transition focus:outline-none"
+            >
+              <span className="relative inline-flex items-center justify-center">
+                <Bell className="w-5 h-5" />
+                {badgeCount > 0 && (
+                  <span className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-red-600 ring-2 ring-white" />
+                )}
+              </span>
+
+              {badgeCount > 0 && (
+                <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold inline-flex items-center justify-center leading-none">
+                  {badgeCount > 99 ? "99+" : badgeCount}
+                </span>
+              )}
             </button>
 
             {/* Zone Profil avec Popover */}
@@ -182,6 +284,7 @@ export default function PagesLayout({
                       src={avatarUrl}
                       alt={displayName}
                       fill
+                      sizes="36px"
                       className="object-cover"
                     />
                   ) : (
@@ -199,7 +302,6 @@ export default function PagesLayout({
                 <ChevronDown className="w-4 h-4 text-slate-400 hidden md:block" />
               </button>
 
-              {/* Menu déroulant */}
               {isProfileMenuOpen && (
                 <div className="absolute right-0 mt-2 w-56 bg-white rounded-2xl shadow-xl border border-slate-100 py-2 z-50 animate-in fade-in zoom-in-95 duration-150">
                   <div className="px-4 py-2 border-b border-slate-100 mb-1">
@@ -264,7 +366,6 @@ export default function PagesLayout({
                 )}
               </div>
 
-              {/* Navigation principale */}
               <nav className="space-y-2 overflow-y-auto pr-1">
                 {NAV_ITEMS.map((item) => {
                   const Icon = item.icon;
@@ -296,7 +397,6 @@ export default function PagesLayout({
               </nav>
             </div>
 
-            {/* Pied de la Sidebar */}
             <div className="pt-4 border-t border-slate-100 shrink-0">
               <button
                 onClick={handleLogout}
@@ -315,6 +415,17 @@ export default function PagesLayout({
             {children}
           </main>
         </div>
+
+        {/* MODALE NOTIFICATIONS */}
+        <NotificationsModal
+          isOpen={isNotificationsOpen}
+          onClose={() => {
+            setIsNotificationsOpen(false);
+            if (auth.currentUser) {
+              fetchNotificationsCount(auth.currentUser);
+            }
+          }}
+        />
 
         {/* MODALE UTILISATEUR */}
         <UserModal

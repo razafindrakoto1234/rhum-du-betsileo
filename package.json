@@ -6,7 +6,7 @@
     "dev": "next dev --webpack",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint",
+    "lint": "eslint", 
     "clean:users": "tsx --env-file=.env.local src/scripts/clean-users.ts"
   },
   "dependencies": {

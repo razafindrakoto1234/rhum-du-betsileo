@@ -21,11 +21,16 @@ import { UserData } from "@/types/user";
 import { fetchPointsOfSale } from "@/lib/service/pointOfSale/fetch-pos-service";
 import { searchPOS } from "@/lib/service/pointOfSale/search-pos-service";
 import { fetchUsers } from "@/lib/service/user/fetch-user-service";
+ // Vérifie l'existence des POSStocks pour ce POS
+ // Initialise les POSStocks à 0 si aucun n'existe
 import PointSaleModal from "@/app/(pages)/pointSale/pointSaleModal";
 import DeleteModalConfirmation from "@/components/confirmation/deleteModalConfirmation";
 import { useRouter } from "next/navigation";
+import { getPosStocks } from "@/lib/service/stockPOS/get-posstock-service";
+import { initPOSStocksByPOS } from "@/lib/service/stockPOS/initPOSStocksByPOSService";
 
 export default function PointSalePage() {
+  // États principaux des points de vente, utilisateurs et affichage
   const [pointsOfSale, setPointsOfSale] = useState<PointOfSaleData[]>([]);
   const [users, setUsers] = useState<UserData[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -36,11 +41,52 @@ export default function PointSalePage() {
   const [selectedPOSForEdit, setSelectedPOSForEdit] =
     useState<PointOfSaleData | null>(null);
 
+  // Stocke l'idPOS en cours de vérification / initialisation au clic sur "Stock"
+  const [initializingPOSId, setInitializingPOSId] = useState<string | null>(
+    null,
+  );
+
   const router = useRouter();
 
-  const handleViewPOSStock = (idPOS: string, name: string) => {
-    // On passe id ET name dans l'URL
-    router.push(`/stockPOS?POSId=${idPOS}&POSName=${encodeURIComponent(name)}`);
+  /**
+   * 1. Vérifie si des `POSStocks` existent déjà pour `idPOS`.
+   * 2. S'il n'y en a aucun, lance l'initialisation à 0.
+   * 3. Navigue ensuite vers `/stockPOS` sans écraser un stock déjà présent.
+   */
+  const handleViewPOSStock = async (idPOS: string, name: string) => {
+    if (!idPOS || initializingPOSId) return;
+
+    setInitializingPOSId(idPOS);
+    setError("");
+
+    try {
+      // Vérifie les stocks existants liés à ce point de vente
+      const existingStocksRes = await getPosStocks(idPOS);
+      const existingStocks = Array.isArray(existingStocksRes?.POSStocks)
+        ? existingStocksRes.POSStocks
+        : [];
+
+      // Initialise uniquement si aucun POSStock n'est encore lié à ce POS
+      if (existingStocks.length === 0) {
+        await initPOSStocksByPOS({ idPOS });
+      }
+
+      // Navigation vers la page de gestion des stocks du point de vente
+      router.push(
+        `/stockPOS?POSId=${encodeURIComponent(idPOS)}&POSName=${encodeURIComponent(name)}`,
+      );
+    } catch (err: any) {
+      console.error(
+        "Erreur lors de la vérification ou de l'initialisation des stocks POS:",
+        err,
+      );
+      setError(
+        err?.message ||
+          "Impossible de vérifier ou d'initialiser les stocks du point de vente.",
+      );
+    } finally {
+      setInitializingPOSId(null);
+    }
   };
 
   const [POSToDelete, setPOSToDelete] = useState<PointOfSaleData | null>(null);
@@ -53,6 +99,10 @@ export default function PointSalePage() {
 
   const PAGE_LIMIT = 6;
 
+  /**
+   * Charge la liste paginée des points de vente et la liste des utilisateurs
+   * pour associer le responsable à chaque POS.
+   */
   const loadPOSData = useCallback(
     async (page: number, cursor: string | null) => {
       setLoading(true);
@@ -83,7 +133,7 @@ export default function PointSalePage() {
     [PAGE_LIMIT],
   );
 
-  // Gestion de la recherche avec l'API dédiée et debounce
+  // Gestion de la recherche avec debounce (300 ms) ou rechargement paginé si vide
   useEffect(() => {
     const timer = setTimeout(async () => {
       if (searchQuery.trim() !== "") {
@@ -111,6 +161,7 @@ export default function PointSalePage() {
     return () => clearTimeout(timer);
   }, [searchQuery, loadPOSData]);
 
+  // Passage à la page suivante à l'aide du curseur `lastId`
   const handleNextPage = () => {
     if (!hasMore || !lastId || loading) return;
 
@@ -125,6 +176,7 @@ export default function PointSalePage() {
     loadPOSData(nextPage, lastId);
   };
 
+  // Retour à la page précédente avec le curseur mémorisé
   const handlePreviousPage = () => {
     if (currentPage <= 1 || loading) return;
 
@@ -135,31 +187,36 @@ export default function PointSalePage() {
     loadPOSData(prevPage, prevCursor);
   };
 
+  // Ouverture du modal en mode création
   const handleOpenCreateModal = () => {
     setSelectedPOSForEdit(null);
     setIsModalOpen(true);
   };
 
+  // Ouverture du modal en mode modification d'un POS existant
   const handleOpenUpdateModal = (pos: PointOfSaleData) => {
     setSelectedPOSForEdit(pos);
-    setIsModalOpen(true); // <-- C'est cette ligne qui manquait pour ouvrir le modal !
+    setIsModalOpen(true);
   };
 
+  // Fermeture et réinitialisation du modal de création/édition
   const handleCloseModal = () => {
     setIsModalOpen(false);
     setSelectedPOSForEdit(null);
   };
 
+  // Rafraîchissement de la liste après suppression d'un point de vente
   const handleDeleteSuccess = () => {
     setPOSToDelete(null);
     setSearchQuery("");
-    loadPOSData(1, null); // <-- Recharge les données de la page 1
+    loadPOSData(1, null);
   };
 
   const isNextDisabled = !hasMore || !lastId || loading;
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6">
+      {/* En-tête de page : titre, recherche, rafraîchissement et création */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-100 pb-5">
         <div className="flex items-center gap-3">
           <div className="p-3 bg-blue-50 text-blue-600 rounded-2xl shadow-sm">
@@ -179,6 +236,7 @@ export default function PointSalePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {/* Champ de recherche */}
           <div className="relative flex-1 sm:w-64">
             <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
@@ -190,6 +248,7 @@ export default function PointSalePage() {
             />
           </div>
 
+          {/* Bouton de rechargement manuel */}
           <button
             onClick={() => {
               setSearchQuery("");
@@ -201,6 +260,7 @@ export default function PointSalePage() {
             <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
           </button>
 
+          {/* Bouton d'ajout d'un point de vente */}
           <button
             onClick={handleOpenCreateModal}
             className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-blue-500/20 active:scale-[0.98] shrink-0"
@@ -211,6 +271,7 @@ export default function PointSalePage() {
         </div>
       </div>
 
+      {/* Bannière d'erreur globale */}
       {error && (
         <div className="p-4 bg-rose-50 border border-rose-100 text-rose-700 rounded-2xl text-xs font-medium flex items-center justify-between">
           <span>{error}</span>
@@ -223,6 +284,7 @@ export default function PointSalePage() {
         </div>
       )}
 
+      {/* États de chargement, liste vide ou grille des points de vente */}
       {loading && pointsOfSale.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 space-y-3">
           <Loader2 className="w-8 h-8 animate-spin text-blue-600" />
@@ -248,16 +310,19 @@ export default function PointSalePage() {
         </div>
       ) : (
         <div className="space-y-6">
+          {/* Grille des cartes de points de vente */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {pointsOfSale.map((pos) => {
               const isActive = pos.status === "ACTIVE";
               const assignedUser = users.find((u) => u.idUser === pos.idUser);
+              const isProcessingThisPOS = initializingPOSId === pos.idPOS;
 
               return (
                 <div
                   key={pos.idPOS}
                   className="bg-white border border-slate-100 rounded-3xl p-5 shadow-xl shadow-slate-100 flex flex-col justify-between space-y-4 hover:border-slate-200 transition-all duration-200"
                 >
+                  {/* En-tête de la carte : nom, localisation et statut */}
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-10 h-10 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center font-bold shrink-0 shadow-inner">
@@ -292,6 +357,7 @@ export default function PointSalePage() {
                     </span>
                   </div>
 
+                  {/* Pied de carte : responsable assigné, bouton Stock et actions */}
                   <div className="pt-3 border-t border-slate-50 flex items-center justify-between text-xs">
                     {assignedUser ? (
                       <div className="flex items-center gap-2.5 min-w-0">
@@ -325,16 +391,23 @@ export default function PointSalePage() {
                       </span>
                     )}
 
+                    {/* Bouton Stock : initialise uniquement si aucun POSStock n'existe pour ce POS */}
                     <button
                       onClick={() => handleViewPOSStock(pos.idPOS, pos.name)}
+                      disabled={Boolean(initializingPOSId)}
                       type="button"
-                      className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 shrink-0"
+                      className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-700 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 shrink-0"
                       title="Voir le stock de ce point de vente"
                     >
-                      <Package className="w-3.5 h-3.5" />
-                      <span>Stock</span>
+                      {isProcessingThisPOS ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Package className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isProcessingThisPOS ? "Vérif..." : "Stock"}</span>
                     </button>
 
+                    {/* Boutons d'édition et de suppression */}
                     <div className="flex items-center gap-1 shrink-0">
                       <button
                         onClick={() => handleOpenUpdateModal(pos)}
@@ -359,7 +432,7 @@ export default function PointSalePage() {
             })}
           </div>
 
-          {/* Barre de Pagination par Page */}
+          {/* Barre de pagination */}
           {searchQuery.trim() === "" && (
             <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm flex items-center justify-between mt-6">
               <div className="text-sm font-medium text-slate-600">
@@ -391,6 +464,7 @@ export default function PointSalePage() {
         </div>
       )}
 
+      {/* Modal de création / modification d'un point de vente */}
       <PointSaleModal
         isOpen={isModalOpen}
         posToEdit={selectedPOSForEdit}
@@ -402,6 +476,7 @@ export default function PointSalePage() {
         }}
       />
 
+      {/* Modal de confirmation de suppression */}
       <DeleteModalConfirmation
         isOpen={Boolean(POSToDelete)}
         onClose={() => setPOSToDelete(null)}
