@@ -25,6 +25,7 @@ import {
   UserCog,
   Users,
   Warehouse,
+  UserPlus,
 } from "lucide-react";
 import Image from "next/image";
 import Link from "next/link";
@@ -53,6 +54,7 @@ const NAV_ITEMS: NavItem[] = [
   { label: "Tableau de bord", href: "/dashboard", icon: LayoutDashboard },
   { label: "Utilisateurs", href: "/user", icon: Users },
   { label: "Produits", href: "/product", icon: Package },
+  { label: "Clients", href: "/client", icon: UserPlus },
   { label: "Entrepôts", href: "/warehouse", icon: Warehouse },
   { label: "Point de Vente", href: "/pointSale", icon: Boxes },
   { label: "Transfert", href: "/transfer", icon: ArrowLeftRight },
