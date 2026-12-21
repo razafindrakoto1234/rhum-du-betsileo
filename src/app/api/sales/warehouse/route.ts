@@ -2,26 +2,67 @@ import { NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { verifyAdminRequest } from "@/lib/auth/verify-admin";
 import { adminDb } from "@/lib/firebase/firebaseAdmin";
+import {
+  computeTotalBottles,
+  getBottlesPerCarton,
+} from "@/lib/stock/bottlesPerCarton";
 import type { SaleData } from "@/types/sales";
 import type { SaleItemData, SaleUnitType } from "@/types/saleItems";
 
 const SALES_COLLECTION = "Sales";
 const SALE_ITEMS_COLLECTION = "SaleItems";
 const CLIENTS_COLLECTION = "Clients";
-const WAREHOUSE_STOCKS_COLLECTION = "WarehouseStocks";
+const WAREHOUSES_COLLECTION = "warehouses";
+const WAREHOUSE_STOCKS_COLLECTION = "stocks";
 
 export interface WarehouseSaleItemPayload {
   warehouseStock: string;
   quantity: number;
   unitPrice: number;
   unit?: SaleUnitType;
+  capacity?: string | null;
   bottlesPerCarton?: number;
 }
 
 export interface CreateWarehouseSalePayload {
   idWarehouse: string;
   idClient: string;
+  paidAmount?: number | null;
   items: WarehouseSaleItemPayload[];
+}
+
+function roundMoney(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function resolveCapacityFromStock(
+  data: Record<string, unknown>,
+  fallbackCapacity?: string | null,
+  fallbackPerCarton?: number,
+): { capacity: string; perCarton: number } {
+  const rawCapacity =
+    (typeof data.capacity === "string" && data.capacity) ||
+    (typeof data.volume === "string" && data.volume) ||
+    (typeof data.format === "string" && data.format) ||
+    fallbackCapacity ||
+    "";
+
+  if (rawCapacity.trim()) {
+    return {
+      capacity: rawCapacity.trim(),
+      perCarton: getBottlesPerCarton(rawCapacity),
+    };
+  }
+
+  if (typeof data.bottlesPerCarton === "number" && data.bottlesPerCarton > 0) {
+    return { capacity: "", perCarton: data.bottlesPerCarton };
+  }
+
+  if (typeof fallbackPerCarton === "number" && fallbackPerCarton > 0) {
+    return { capacity: "", perCarton: fallbackPerCarton };
+  }
+
+  return { capacity: "", perCarton: 1 };
 }
 
 export async function POST(request: Request) {
@@ -67,14 +108,34 @@ export async function POST(request: Request) {
       );
     }
 
+    // Validation optionnelle / nullable de paidAmount
+    let hasPaidAmount = false;
+    let requestedPaidAmount: number | null = null;
+
+    if (body.paidAmount !== undefined && body.paidAmount !== null) {
+      const parsedPaid = Number(body.paidAmount);
+      if (!Number.isFinite(parsedPaid) || parsedPaid < 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "Le montant payé (paidAmount) doit être supérieur ou égal à 0.",
+          },
+          { status: 400 },
+        );
+      }
+      hasPaidAmount = true;
+      requestedPaidAmount = roundMoney(parsedPaid);
+    }
+
     // 3. Agrégation des lignes et déductions par warehouseStock
     const deductions = new Map<
       string,
       {
         cartonsToDeduct: number;
         bottlesToDeduct: number;
-        totalBottlesToDeduct: number;
-        bottlesPerCarton: number;
+        fallbackCapacity: string | null;
+        fallbackPerCarton?: number;
       }
     >();
 
@@ -91,10 +152,6 @@ export async function POST(request: Request) {
       const quantity = Number(item?.quantity);
       const unitPrice = Number(item?.unitPrice);
       const unit: SaleUnitType = item?.unit === "carton" ? "carton" : "bottle";
-      const perCarton =
-        Number(item?.bottlesPerCarton) > 0
-          ? Number(item?.bottlesPerCarton)
-          : 12;
 
       if (!warehouseStock) {
         return NextResponse.json(
@@ -114,6 +171,15 @@ export async function POST(request: Request) {
           { status: 400 },
         );
       }
+      if (unit === "carton" && !Number.isInteger(quantity)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "La quantité en cartons doit être un nombre entier.",
+          },
+          { status: 400 },
+        );
+      }
       if (!Number.isFinite(unitPrice) || unitPrice < 0) {
         return NextResponse.json(
           {
@@ -124,7 +190,7 @@ export async function POST(request: Request) {
         );
       }
 
-      const subTotal = quantity * unitPrice;
+      const subTotal = roundMoney(quantity * unitPrice);
       normalizedLines.push({
         warehouseStock,
         quantity,
@@ -136,28 +202,67 @@ export async function POST(request: Request) {
       const current = deductions.get(warehouseStock) ?? {
         cartonsToDeduct: 0,
         bottlesToDeduct: 0,
-        totalBottlesToDeduct: 0,
-        bottlesPerCarton: perCarton,
+        fallbackCapacity: item?.capacity ?? null,
+        fallbackPerCarton: item?.bottlesPerCarton,
       };
 
-      current.bottlesPerCarton = perCarton;
+      if (item?.capacity) {
+        current.fallbackCapacity = item.capacity;
+      }
+      if (
+        typeof item?.bottlesPerCarton === "number" &&
+        item.bottlesPerCarton > 0
+      ) {
+        current.fallbackPerCarton = item.bottlesPerCarton;
+      }
+
       if (unit === "carton") {
         current.cartonsToDeduct += quantity;
-        current.totalBottlesToDeduct += quantity * perCarton;
       } else {
         current.bottlesToDeduct += quantity;
-        current.totalBottlesToDeduct += quantity;
       }
+
       deductions.set(warehouseStock, current);
     }
 
-    const totalAmount = normalizedLines.reduce(
-      (sum, line) => sum + line.subTotal,
-      0,
+    const totalAmount = roundMoney(
+      normalizedLines.reduce((sum, line) => sum + line.subTotal, 0),
     );
+
+    if (
+      hasPaidAmount &&
+      requestedPaidAmount !== null &&
+      requestedPaidAmount > totalAmount
+    ) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: `Le montant payé (${requestedPaidAmount}) ne peut pas dépasser le total de la vente (${totalAmount}).`,
+        },
+        { status: 400 },
+      );
+    }
+
+    const paidAmount: number | null = hasPaidAmount
+      ? requestedPaidAmount
+      : null;
+    const remainingAmount: number | null =
+      paidAmount === null
+        ? null
+        : roundMoney(Math.max(0, totalAmount - paidAmount));
 
     // 4. Transaction atomique Admin Firestore
     const txResult = await adminDb.runTransaction(async (transaction) => {
+      const warehouseRef = adminDb
+        .collection(WAREHOUSES_COLLECTION)
+        .doc(idWarehouse);
+      const warehouseSnap = await transaction.get(warehouseRef);
+      if (!warehouseSnap.exists) {
+        throw new Error(
+          `WAREHOUSE_NOT_FOUND:Entrepôt introuvable (${idWarehouse}).`,
+        );
+      }
+
       const clientRef = adminDb.collection(CLIENTS_COLLECTION).doc(idClient);
       const clientSnap = await transaction.get(clientRef);
       if (!clientSnap.exists) {
@@ -169,6 +274,7 @@ export async function POST(request: Request) {
         nextCarton: number;
         nextBottle: number;
         nextTotalBottles: number;
+        bottlesPerCarton: number;
       }[] = [];
 
       for (const [stockId, ded] of deductions.entries()) {
@@ -191,17 +297,34 @@ export async function POST(request: Request) {
           );
         }
 
-        const currentCarton = Number(data.cartonQuantity ?? 0);
-        const currentBottle = Number(data.bottleQuantity ?? 0);
-        const perCarton = ded.bottlesPerCarton;
-        const currentTotal =
-          data.totalBottles !== undefined && data.totalBottles !== null
-            ? Number(data.totalBottles)
-            : currentCarton * perCarton + currentBottle;
+        const currentCarton = Math.max(0, Number(data.cartonQuantity ?? 0));
+        const currentBottle = Math.max(0, Number(data.bottleQuantity ?? 0));
+        const { perCarton } = resolveCapacityFromStock(
+          data,
+          ded.fallbackCapacity,
+          ded.fallbackPerCarton,
+        );
+
+        const currentTotalBottles = computeTotalBottles(
+          currentCarton,
+          currentBottle,
+          perCarton,
+        );
+        const totalBottlesToDeduct = computeTotalBottles(
+          ded.cartonsToDeduct,
+          ded.bottlesToDeduct,
+          perCarton,
+        );
+
+        if (totalBottlesToDeduct > currentTotalBottles) {
+          throw new Error(
+            `INSUFFICIENT_STOCK:Stock insuffisant (${currentTotalBottles} bouteille(s) dispo, ${totalBottlesToDeduct} demandée(s) — ${perCarton} bout./carton).`,
+          );
+        }
 
         if (ded.cartonsToDeduct > currentCarton) {
           throw new Error(
-            `INSUFFICIENT_STOCK:Stock cartons insuffisant (${currentCarton} dispo, ${ded.cartonsToDeduct} demandé).`,
+            `INSUFFICIENT_STOCK:Stock cartons insuffisant (${currentCarton} carton(s) dispo, ${ded.cartonsToDeduct} demandé(s)).`,
           );
         }
 
@@ -213,9 +336,13 @@ export async function POST(request: Request) {
           const cartonsToOpen = Math.ceil(missing / perCarton);
 
           if (cartonsToOpen > remainingCartons) {
-            const maxBottles = remainingCartons * perCarton + looseBottles;
+            const maxAvailableBottles = computeTotalBottles(
+              remainingCartons,
+              looseBottles,
+              perCarton,
+            );
             throw new Error(
-              `INSUFFICIENT_STOCK:Stock insuffisant (${maxBottles} bouteille(s) dispo, ${ded.bottlesToDeduct} demandée(s)).`,
+              `INSUFFICIENT_STOCK:Stock insuffisant (${maxAvailableBottles} bouteille(s) dispo après cartons, ${ded.bottlesToDeduct} demandée(s)).`,
             );
           }
 
@@ -223,14 +350,19 @@ export async function POST(request: Request) {
           looseBottles += cartonsToOpen * perCarton;
         }
 
+        const nextBottle = looseBottles - ded.bottlesToDeduct;
+        const nextTotalBottles = computeTotalBottles(
+          remainingCartons,
+          nextBottle,
+          perCarton,
+        );
+
         stockUpdates.push({
           ref: stockRef,
           nextCarton: remainingCartons,
-          nextBottle: looseBottles - ded.bottlesToDeduct,
-          nextTotalBottles: Math.max(
-            0,
-            currentTotal - ded.totalBottlesToDeduct,
-          ),
+          nextBottle,
+          nextTotalBottles,
+          bottlesPerCarton: perCarton,
         });
       }
 
@@ -240,11 +372,12 @@ export async function POST(request: Request) {
           cartonQuantity: upd.nextCarton,
           bottleQuantity: upd.nextBottle,
           totalBottles: upd.nextTotalBottles,
+          bottlesPerCarton: upd.bottlesPerCarton,
           updatedAt: FieldValue.serverTimestamp(),
         });
       }
 
-      // Création de la vente dans Sales (idPOS nullable -> null)
+      // Création de la vente dans Sales (idPOS, paidAmount, remainingAmount nullables)
       const saleRef = adminDb.collection(SALES_COLLECTION).doc();
       const saleId = saleRef.id;
 
@@ -254,6 +387,8 @@ export async function POST(request: Request) {
         idClient,
         idWarehouse,
         totalAmount,
+        paidAmount,
+        remainingAmount,
         createdAt: FieldValue.serverTimestamp(),
       });
 
@@ -292,6 +427,8 @@ export async function POST(request: Request) {
         idClient,
         idWarehouse,
         totalAmount,
+        paidAmount,
+        remainingAmount,
       };
 
       return { sale, items: createdItems };
@@ -310,10 +447,12 @@ export async function POST(request: Request) {
 
     const rawMessage = String(error?.message || "");
     const knownPrefixes = [
+      "WAREHOUSE_NOT_FOUND:",
       "CLIENT_NOT_FOUND:",
       "STOCK_NOT_FOUND:",
       "STOCK_MISMATCH:",
       "INSUFFICIENT_STOCK:",
+      "INVALID_PAID_AMOUNT:",
     ];
     const matchedPrefix = knownPrefixes.find((p) => rawMessage.startsWith(p));
 

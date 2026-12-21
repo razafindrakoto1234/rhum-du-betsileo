@@ -1,4 +1,5 @@
 import { auth } from "@/lib/firebase/firebase";
+import { getBottlesPerCarton } from "@/lib/stock/bottlesPerCarton";
 import type { SaleData } from "@/types/sales";
 import type { SaleItemData, SaleUnitType } from "@/types/saleItems";
 
@@ -7,12 +8,14 @@ export interface WarehouseSaleItemInput {
   quantity: number;
   unitPrice: number;
   unit?: SaleUnitType;
+  capacity?: string | null;
   bottlesPerCarton?: number;
 }
 
 export interface CreateWarehouseSaleInput {
   idWarehouse: string;
   idClient: string;
+  paidAmount?: number | null;
   items: WarehouseSaleItemInput[];
 }
 
@@ -39,6 +42,23 @@ export async function createWarehouseSale(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 15000);
 
+  const normalizedItems = payload.items.map((item) => ({
+    warehouseStock: item.warehouseStock,
+    quantity: item.quantity,
+    unitPrice: item.unitPrice,
+    unit: item.unit ?? "bottle",
+    capacity: item.capacity ?? null,
+    bottlesPerCarton:
+      item.bottlesPerCarton && item.bottlesPerCarton > 0
+        ? item.bottlesPerCarton
+        : getBottlesPerCarton(item.capacity),
+  }));
+
+  const normalizedPaidAmount =
+    payload.paidAmount === undefined || payload.paidAmount === null
+      ? null
+      : Number(payload.paidAmount);
+
   try {
     const response = await fetch("/api/sales/warehouse", {
       method: "POST",
@@ -49,7 +69,8 @@ export async function createWarehouseSale(
       body: JSON.stringify({
         idWarehouse: payload.idWarehouse,
         idClient: payload.idClient,
-        items: payload.items,
+        paidAmount: normalizedPaidAmount,
+        items: normalizedItems,
       }),
       signal: controller.signal,
     });

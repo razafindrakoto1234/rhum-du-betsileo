@@ -15,6 +15,8 @@ import {
   Box,
   Wine,
   Edit3,
+  ShoppingCart,
+  ReceiptText,
 } from "lucide-react";
 import Link from "next/link";
 import { ProductData } from "@/types/product";
@@ -22,6 +24,8 @@ import { getProducts } from "@/lib/service/product/get-products-service";
 import { searchProduct } from "@/lib/service/product/search-product-service";
 import { getStock } from "@/lib/service/stock/get-stock-service";
 import StockModal from "./stockModal";
+import { StockEntry } from "./warehouseSaleProducts";
+import WarehouseSaleModal from "./WarehouseSaleModal";
 
 export default function StockPage() {
   const searchParams = useSearchParams();
@@ -29,6 +33,8 @@ export default function StockPage() {
   const warehouseName = searchParams.get("warehouseName") || "";
 
   const [isStockModalOpen, setIsStockModalOpen] = useState<boolean>(false);
+  const [isSaleModalOpen, setIsSaleModalOpen] = useState<boolean>(false);
+
   const [selectedProductForStock, setSelectedProductForStock] =
     useState<ProductData | null>(null);
   const [selectedCapacityIdForModal, setSelectedCapacityIdForModal] =
@@ -38,11 +44,9 @@ export default function StockPage() {
   const [loadingProducts, setLoadingProducts] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>("");
 
-  const [stocks, setStocks] = useState<
-    Record<string, { carton: number; bottle: number; total: number }>
-  >({});
+  const [stocks, setStocks] = useState<Record<string, StockEntry>>({});
 
-  // États pour la pagination
+  // États pour la pagination curseur des produits
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [lastId, setLastId] = useState<string | null>(null);
@@ -50,6 +54,7 @@ export default function StockPage() {
 
   const PAGE_LIMIT = 4;
 
+  // Récupère et mappe les stocks de l'entrepôt courant
   const fetchWarehouseStock = useCallback(async () => {
     if (!warehouseId) return;
 
@@ -57,13 +62,13 @@ export default function StockPage() {
       const response = await getStock(warehouseId);
 
       if (response?.success && Array.isArray(response.stocks)) {
-        const mapStock: Record<
-          string,
-          { carton: number; bottle: number; total: number }
-        > = {};
+        const mapStock: Record<string, StockEntry> = {};
 
-        response.stocks.forEach((item) => {
-          mapStock[`${item.idProduct}_${item.idCapacity}`] = {
+        response.stocks.forEach((item: any) => {
+          const stockKey = `${item.idProduct}_${item.idCapacity}`;
+          const fallbackDocId = `${warehouseId}_${stockKey}`;
+          mapStock[stockKey] = {
+            stockId: item.idStock || item.id || fallbackDocId,
             carton: item.cartonQuantity || 0,
             bottle: item.bottleQuantity || 0,
             total: item.totalBottles || 0,
@@ -94,6 +99,7 @@ export default function StockPage() {
     fetchWarehouseStock();
   };
 
+  // Charge ou recherche les produits en base
   const fetchOrSearchProducts = useCallback(
     async (term: string, page: number, cursor: string | null) => {
       setLoadingProducts(true);
@@ -152,6 +158,15 @@ export default function StockPage() {
 
   const isNextDisabled = !hasMore || !lastId || loadingProducts;
 
+  // Lien vers la page historique des ventes de l'entrepôt
+  const salesListHref = warehouseId
+    ? `/stock/sales?warehouseId=${encodeURIComponent(warehouseId)}${
+        warehouseName
+          ? `&warehouseName=${encodeURIComponent(warehouseName)}`
+          : ""
+      }`
+    : "/stock/sales";
+
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-12">
       {warehouseId && (
@@ -164,23 +179,46 @@ export default function StockPage() {
         </Link>
       )}
 
+      {/* En-tête : titre = nom de l'entrepôt + actions Ventes & Vente Entrepôt */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2 flex-wrap">
-            <span>Gestion du Stock</span>
-            {warehouseId && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 bg-blue-50 text-blue-600 text-xs font-semibold rounded-full border border-blue-100">
-                <Warehouse className="w-3.5 h-3.5" />
-                {warehouseName || `Dépôt #${warehouseId.substring(0, 8)}`}
-              </span>
-            )}
+          <h1 className="text-2xl font-bold text-slate-900 flex items-center gap-2.5 flex-wrap">
+            <Warehouse className="w-6 h-6 text-blue-600 shrink-0" />
+            <span>
+              {warehouseName ||
+                (warehouseId
+                  ? `Dépôt #${warehouseId.substring(0, 8)}`
+                  : "Entrepôt")}
+            </span>
           </h1>
           <p className="text-sm text-slate-500 mt-1">
             Suivi des cartons, bouteilles et conversion globale en stock
           </p>
         </div>
+
+        <div className="flex items-center gap-2.5 flex-wrap shrink-0">
+          <Link
+            href={salesListHref}
+            className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-2xl text-xs font-bold transition flex items-center gap-2 shadow-xs active:scale-[0.98]"
+          >
+            <ReceiptText className="w-4 h-4 text-blue-600" />
+            <span>Liste des ventes</span>
+          </Link>
+
+          {warehouseId && (
+            <button
+              type="button"
+              onClick={() => setIsSaleModalOpen(true)}
+              className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl text-xs font-bold transition flex items-center gap-2 shadow-lg shadow-blue-500/20 active:scale-[0.98]"
+            >
+              <ShoppingCart className="w-4 h-4" />
+              <span>Vente Entrepôt</span>
+            </button>
+          )}
+        </div>
       </div>
 
+      {/* Barre de recherche produit */}
       <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
         <div className="relative w-full sm:w-80">
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -328,7 +366,7 @@ export default function StockPage() {
         </div>
       )}
 
-      {/* Barre de Pagination */}
+      {/* Barre de pagination */}
       {!loadingProducts && products.length > 0 && searchTerm.trim() === "" && (
         <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm flex items-center justify-between mt-6">
           <div className="text-sm font-medium text-slate-600">
@@ -357,6 +395,7 @@ export default function StockPage() {
         </div>
       )}
 
+      {/* Modales */}
       <StockModal
         isOpen={isStockModalOpen}
         onClose={() => setIsStockModalOpen(false)}
@@ -366,6 +405,15 @@ export default function StockPage() {
         initialCapacityId={selectedCapacityIdForModal}
         currentStockMap={stocks}
         onSuccess={handleStockSuccess}
+      />
+
+      <WarehouseSaleModal
+        isOpen={isSaleModalOpen}
+        onClose={() => setIsSaleModalOpen(false)}
+        warehouseId={warehouseId || ""}
+        warehouseName={warehouseName}
+        stocksMap={stocks}
+        onSuccess={fetchWarehouseStock}
       />
     </div>
   );
