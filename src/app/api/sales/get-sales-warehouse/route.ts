@@ -5,11 +5,22 @@ import type { SaleData } from "@/types/sales";
 
 const SALES_COLLECTION = "Sales";
 const CLIENTS_COLLECTION = "Clients";
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 100;
 
 export interface WarehouseSaleWithClient extends SaleData {
   clientName?: string | null;
   clientPhone?: string | null;
   paymentStatus?: "PAID" | "PARTIAL" | "UNPAID" | null;
+}
+
+export interface SalesPaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
 }
 
 // Formate une date Firestore / Date / ISO en chaîne lisible
@@ -31,7 +42,7 @@ export async function GET(request: Request) {
       return authResult;
     }
 
-    // Récupération de l'ID d'entrepôt depuis la query string
+    // Récupération de l'ID d'entrepôt et des paramètres de pagination
     const { searchParams } = new URL(request.url);
     const idWarehouse = String(
       searchParams.get("warehouseId") ?? searchParams.get("idWarehouse") ?? "",
@@ -43,6 +54,17 @@ export async function GET(request: Request) {
         { status: 400 },
       );
     }
+
+    const rawPage = Number.parseInt(searchParams.get("page") ?? "1", 10);
+    const rawLimit = Number.parseInt(
+      searchParams.get("limit") ?? String(DEFAULT_LIMIT),
+      10,
+    );
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const limit =
+      Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(rawLimit, MAX_LIMIT)
+        : DEFAULT_LIMIT;
 
     // Lecture des ventes liées à l'entrepôt
     const snapshot = await adminDb
@@ -96,10 +118,17 @@ export async function GET(request: Request) {
       return timeB - timeA;
     });
 
-    // Enrichissement avec le nom/téléphone des clients
+    // Calcul de la pagination sur la liste triée
+    const total = rawSales.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const startIndex = (safePage - 1) * limit;
+    const pageSales = rawSales.slice(startIndex, startIndex + limit);
+
+    // Enrichissement avec le nom/téléphone des clients uniquement sur la page courante
     const clientIds = Array.from(
       new Set(
-        rawSales
+        pageSales
           .map((s) => s.idClient)
           .filter((id): id is string => Boolean(id)),
       ),
@@ -122,7 +151,7 @@ export async function GET(request: Request) {
       }
     }
 
-    const sales = rawSales.map((sale) => {
+    const sales = pageSales.map((sale) => {
       const client = sale.idClient ? clientsMap.get(sale.idClient) : undefined;
       return {
         ...sale,
@@ -131,7 +160,19 @@ export async function GET(request: Request) {
       };
     });
 
-    return NextResponse.json({ success: true, data: sales }, { status: 200 });
+    const pagination: SalesPaginationMeta = {
+      page: safePage,
+      limit,
+      total,
+      totalPages,
+      hasNextPage: safePage < totalPages,
+      hasPrevPage: safePage > 1,
+    };
+
+    return NextResponse.json(
+      { success: true, data: sales, pagination },
+      { status: 200 },
+    );
   } catch (error: any) {
     console.error("Erreur GET /api/sales/get-sales-warehouse :", error);
     return NextResponse.json(

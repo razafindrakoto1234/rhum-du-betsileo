@@ -7,22 +7,46 @@ export interface WarehouseSaleRecord extends SaleData {
   paymentStatus?: "PAID" | "PARTIAL" | "UNPAID" | null;
 }
 
+export interface SalesPaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+}
+
+export interface GetWarehouseSalesParams {
+  warehouseId: string;
+  page?: number;
+  limit?: number;
+}
+
 export interface GetWarehouseSalesResponse {
   success: boolean;
   data?: WarehouseSaleRecord[];
+  pagination?: SalesPaginationMeta;
   error?: string;
 }
 
 /**
- * Récupère les ventes d'un entrepôt depuis la route dédiée.
+ * Récupère les ventes paginées d'un entrepôt depuis la route dédiée.
  */
 export async function getWarehouseSales(
-  warehouseId: string,
+  params: string | GetWarehouseSalesParams,
 ): Promise<GetWarehouseSalesResponse> {
-  const trimmedId = String(warehouseId ?? "").trim();
+  const normalized =
+    typeof params === "string"
+      ? { warehouseId: params, page: 1, limit: 10 }
+      : params;
+
+  const trimmedId = String(normalized.warehouseId ?? "").trim();
   if (!trimmedId) {
     throw new Error("Identifiant d'entrepôt manquant.");
   }
+
+  const page = Math.max(1, Number(normalized.page ?? 1) || 1);
+  const limit = Math.max(1, Number(normalized.limit ?? 10) || 10);
 
   const currentUser = auth.currentUser;
   if (!currentUser) {
@@ -35,8 +59,14 @@ export async function getWarehouseSales(
   const timeoutId = setTimeout(() => controller.abort(), 15000);
 
   try {
+    const query = new URLSearchParams({
+      warehouseId: trimmedId,
+      page: String(page),
+      limit: String(limit),
+    });
+
     const response = await fetch(
-      `/api/sales/get-sales-warehouse?warehouseId=${encodeURIComponent(trimmedId)}`,
+      `/api/sales/get-sales-warehouse?${query.toString()}`,
       {
         method: "GET",
         headers: {

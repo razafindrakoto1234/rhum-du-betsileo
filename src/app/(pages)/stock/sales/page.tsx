@@ -6,6 +6,8 @@ import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft,
   Banknote,
+  ChevronLeft,
+  ChevronRight,
   Eye,
   Loader2,
   ReceiptText,
@@ -24,10 +26,22 @@ import SalePaymentModal from "./salePaymentModal";
 import SaleDetailsModal from "./saleDetailsModal";
 import {
   getWarehouseSales,
-  WarehouseSaleRecord,
+  type SalesPaginationMeta,
+  type WarehouseSaleRecord,
 } from "@/lib/service/sales/getWarehouseSaleService";
 
 type StatusFilter = "ALL" | "PAID" | "PARTIAL" | "UNPAID" | "LEGACY";
+
+const PAGE_SIZE = 10;
+
+const INITIAL_PAGINATION: SalesPaginationMeta = {
+  page: 1,
+  limit: PAGE_SIZE,
+  total: 0,
+  totalPages: 1,
+  hasNextPage: false,
+  hasPrevPage: false,
+};
 
 interface PaymentConfirmationSummary {
   idSale: string;
@@ -64,6 +78,9 @@ export default function WarehouseSalesPage() {
   const warehouseName = (searchParams.get("warehouseName") || "").trim();
 
   const [sales, setSales] = useState<WarehouseSaleRecord[]>([]);
+  const [pagination, setPagination] =
+    useState<SalesPaginationMeta>(INITIAL_PAGINATION);
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
   const [searchTerm, setSearchTerm] = useState<string>("");
@@ -86,28 +103,51 @@ export default function WarehouseSalesPage() {
   const [confirmationSummary, setConfirmationSummary] =
     useState<PaymentConfirmationSummary | null>(null);
 
-  // Charge les ventes de l'entrepôt via le service dédié
-  const loadSales = useCallback(async () => {
-    if (!warehouseId) return;
+  // Charge la page courante des ventes de l'entrepôt via le backend paginé
+  const loadSales = useCallback(
+    async (pageToLoad: number = currentPage) => {
+      if (!warehouseId) return;
 
-    setLoading(true);
-    setError("");
+      setLoading(true);
+      setError("");
 
-    try {
-      const response = await getWarehouseSales(warehouseId);
-      setSales(Array.isArray(response?.data) ? response.data : []);
-    } catch (err: any) {
-      setError(
-        err?.message || "Impossible de charger l'historique des ventes.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [warehouseId]);
+      try {
+        const response = await getWarehouseSales({
+          warehouseId,
+          page: pageToLoad,
+          limit: PAGE_SIZE,
+        });
+
+        setSales(Array.isArray(response?.data) ? response.data : []);
+        if (response?.pagination) {
+          setPagination(response.pagination);
+          setCurrentPage(response.pagination.page);
+        } else {
+          setPagination({
+            ...INITIAL_PAGINATION,
+            page: pageToLoad,
+          });
+        }
+      } catch (err: any) {
+        setError(
+          err?.message || "Impossible de charger l'historique des ventes.",
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [warehouseId, currentPage],
+  );
 
   useEffect(() => {
-    loadSales();
-  }, [loadSales]);
+    loadSales(currentPage);
+  }, [loadSales, currentPage]);
+
+  // Réinitialise la page à 1 lors d'un changement d'entrepôt
+  useEffect(() => {
+    setCurrentPage(1);
+    setPagination(INITIAL_PAGINATION);
+  }, [warehouseId]);
 
   const handleOpenPaymentModal = (sale: WarehouseSaleRecord) => {
     setSelectedSale(sale);
@@ -121,7 +161,6 @@ export default function WarehouseSalesPage() {
   };
 
   // Ouvre la modale de détails et récupère la vente fraîche via GET /api/sales/[idSale]
-  // Initialise l'aperçu typé strictement avant de charger la vente fraîche via GET /api/sales/[idSale]
   const handleOpenDetailsModal = async (sale: WarehouseSaleRecord) => {
     setDetailsOpen(true);
     setDetailsError("");
@@ -130,6 +169,8 @@ export default function WarehouseSalesPage() {
       idSale: sale.idSale,
       idWarehouse: sale.idWarehouse ?? "",
       idClient: sale.idClient ?? "",
+      clientName: sale.clientName ?? null,
+      clientPhone: sale.clientPhone ?? null,
       createdAt: sale.createdAt ?? null,
       totalAmount: sale.totalAmount ?? 0,
       paidAmount: sale.paidAmount ?? null,
@@ -206,10 +247,10 @@ export default function WarehouseSalesPage() {
 
   const handleCloseConfirmation = async () => {
     setConfirmationSummary(null);
-    await loadSales();
+    await loadSales(currentPage);
   };
 
-  // Filtrage par recherche (client / référence) et statut de paiement
+  // Filtrage par recherche (client / référence) et statut de paiement sur la page chargée
   const filteredSales = useMemo(() => {
     const query = searchTerm.trim().toLowerCase();
 
@@ -229,6 +270,13 @@ export default function WarehouseSalesPage() {
       return clientLabel.includes(query) || idLabel.includes(query);
     });
   }, [sales, searchTerm, statusFilter]);
+
+  const rangeStart =
+    pagination.total === 0 ? 0 : (pagination.page - 1) * pagination.limit + 1;
+  const rangeEnd = Math.min(
+    pagination.page * pagination.limit,
+    pagination.total,
+  );
 
   const backToStockHref = warehouseId
     ? `/stock?warehouseId=${encodeURIComponent(warehouseId)}${
@@ -272,7 +320,7 @@ export default function WarehouseSalesPage() {
         {warehouseId && (
           <button
             type="button"
-            onClick={loadSales}
+            onClick={() => loadSales(currentPage)}
             disabled={loading}
             className="px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-2xl text-xs font-bold transition inline-flex items-center gap-2 disabled:opacity-60 self-start sm:self-auto"
           >
@@ -355,119 +403,167 @@ export default function WarehouseSalesPage() {
               </h3>
             </div>
           ) : (
-            <div className="bg-white border border-slate-100 rounded-3xl shadow-sm overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-500 uppercase text-[10px] font-bold">
-                    <th className="py-3.5 px-4">Référence</th>
-                    <th className="py-3.5 px-4">Client</th>
-                    <th className="py-3.5 px-4">Date</th>
-                    <th className="py-3.5 px-4 text-right">Total</th>
-                    <th className="py-3.5 px-4 text-right">Payé</th>
-                    <th className="py-3.5 px-4 text-right">Reste</th>
-                    <th className="py-3.5 px-4 text-center">Statut</th>
-                    <th className="py-3.5 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {filteredSales.map((sale) => {
-                    const status = sale.paymentStatus;
-                    const badge =
-                      status === "PAID"
-                        ? {
-                            label: "Payée",
-                            cls: "bg-emerald-50 text-emerald-700 border-emerald-100",
-                          }
-                        : status === "PARTIAL"
+            <div className="bg-white border border-slate-100 rounded-3xl shadow-sm overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-100 bg-slate-50/70 text-slate-500 uppercase text-[10px] font-bold">
+                      <th className="py-3.5 px-4">Référence</th>
+                      <th className="py-3.5 px-4">Client</th>
+                      <th className="py-3.5 px-4">Date</th>
+                      <th className="py-3.5 px-4 text-right">Total</th>
+                      <th className="py-3.5 px-4 text-right">Payé</th>
+                      <th className="py-3.5 px-4 text-right">Reste</th>
+                      <th className="py-3.5 px-4 text-center">Statut</th>
+                      <th className="py-3.5 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredSales.map((sale) => {
+                      const status = sale.paymentStatus;
+                      const badge =
+                        status === "PAID"
                           ? {
-                              label: "Partielle",
-                              cls: "bg-amber-50 text-amber-700 border-amber-100",
+                              label: "Payée",
+                              cls: "bg-emerald-50 text-emerald-700 border-emerald-100",
                             }
-                          : status === "UNPAID"
+                          : status === "PARTIAL"
                             ? {
-                                label: "Impayée",
-                                cls: "bg-rose-50 text-rose-700 border-rose-100",
+                                label: "Partielle",
+                                cls: "bg-amber-50 text-amber-700 border-amber-100",
                               }
-                            : {
-                                label: "Non suivi",
-                                cls: "bg-slate-100 text-slate-600 border-slate-200",
-                              };
+                            : status === "UNPAID"
+                              ? {
+                                  label: "Impayée",
+                                  cls: "bg-rose-50 text-rose-700 border-rose-100",
+                                }
+                              : {
+                                  label: "Non suivi",
+                                  cls: "bg-slate-100 text-slate-600 border-slate-200",
+                                };
 
-                    const hasRemaining = Number(sale.remainingAmount ?? 0) > 0;
+                      const hasRemaining =
+                        Number(sale.remainingAmount ?? 0) > 0;
 
-                    return (
-                      <tr
-                        key={sale.idSale}
-                        className="hover:bg-slate-50/60 transition"
-                      >
-                        <td className="py-3.5 px-4 font-mono text-[11px] font-bold text-slate-800">
-                          #{sale.idSale.slice(0, 8)}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <div className="flex items-center gap-1.5 font-semibold text-slate-900">
-                            <UserCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
-                            <span>
-                              {sale.clientName ||
-                                sale.idClient ||
-                                "Client inconnu"}
-                            </span>
-                          </div>
-                          {sale.clientPhone && (
-                            <p className="text-[10px] text-slate-400 pl-5">
-                              {sale.clientPhone}
-                            </p>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap">
-                          {formatSaleDate(sale.createdAt)}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-extrabold text-slate-900 whitespace-nowrap">
-                          {formatAriary(sale.totalAmount)}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-bold text-emerald-600 whitespace-nowrap">
-                          {formatAriary(sale.paidAmount)}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-bold text-amber-600 whitespace-nowrap">
-                          {formatAriary(sale.remainingAmount)}
-                        </td>
-                        <td className="py-3.5 px-4 text-center">
-                          <span
-                            className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${badge.cls}`}
-                          >
-                            {badge.label}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenDetailsModal(sale)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-bold transition"
+                      return (
+                        <tr
+                          key={sale.idSale}
+                          className="hover:bg-slate-50/60 transition"
+                        >
+                          <td className="py-3.5 px-4 font-mono text-[11px] font-bold text-slate-800">
+                            #{sale.idSale.slice(0, 8)}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                              <UserCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                              <span>
+                                {sale.clientName ||
+                                  sale.idClient ||
+                                  "Client inconnu"}
+                              </span>
+                            </div>
+                            {sale.clientPhone && (
+                              <p className="text-[10px] text-slate-400 pl-5">
+                                {sale.clientPhone}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap">
+                            {formatSaleDate(sale.createdAt)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-extrabold text-slate-900 whitespace-nowrap">
+                            {formatAriary(sale.totalAmount)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-bold text-emerald-600 whitespace-nowrap">
+                            {formatAriary(sale.paidAmount)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-bold text-amber-600 whitespace-nowrap">
+                            {formatAriary(sale.remainingAmount)}
+                          </td>
+                          <td className="py-3.5 px-4 text-center">
+                            <span
+                              className={`inline-flex px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${badge.cls}`}
                             >
-                              <Eye className="w-3.5 h-3.5" />
-                              <span>Détails</span>
-                            </button>
-                            {hasRemaining ? (
+                              {badge.label}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => handleOpenPaymentModal(sale)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold transition"
+                                onClick={() => handleOpenDetailsModal(sale)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-bold transition"
                               >
-                                <Banknote className="w-3.5 h-3.5" />
-                                <span>Payer</span>
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Détails</span>
                               </button>
-                            ) : (
-                              <span className="text-[11px] text-slate-400 px-1">
-                                —
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                              {hasRemaining ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenPaymentModal(sale)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold transition"
+                                >
+                                  <Banknote className="w-3.5 h-3.5" />
+                                  <span>Payer</span>
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400 px-1">
+                                  —
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Barre de pagination pilotée par le backend */}
+              {pagination.totalPages > 1 && (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 border-t border-slate-100 bg-slate-50/50 text-xs">
+                  <p className="text-slate-500">
+                    Affichage{" "}
+                    <span className="font-bold text-slate-800">
+                      {rangeStart}–{rangeEnd}
+                    </span>{" "}
+                    sur{" "}
+                    <span className="font-bold text-slate-800">
+                      {pagination.total}
+                    </span>{" "}
+                    ventes
+                  </p>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCurrentPage((prev) => Math.max(1, prev - 1))
+                      }
+                      disabled={!pagination.hasPrevPage || loading}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-[11px] font-bold transition disabled:opacity-40 disabled:pointer-events-none"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Précédent</span>
+                    </button>
+
+                    <span className="px-2.5 py-1 text-[11px] font-bold text-slate-700">
+                      Page {pagination.page} / {pagination.totalPages}
+                    </span>
+
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((prev) => prev + 1)}
+                      disabled={!pagination.hasNextPage || loading}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 rounded-xl text-[11px] font-bold transition disabled:opacity-40 disabled:pointer-events-none"
+                    >
+                      <span>Suivant</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </>
