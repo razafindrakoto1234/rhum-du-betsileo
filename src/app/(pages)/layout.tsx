@@ -80,12 +80,25 @@ export default function PagesLayout({
   const [userData, setUserData] = useState<UserData | null>(null);
   const [badgeCount, setBadgeCount] = useState<number>(0);
 
+  // Contrôle anti-concurrence & annulation pour le comptage des notifications
+  const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
   // Charge le profil de l'utilisateur connecté depuis Firestore
   const fetchUserProfile = async (uid: string) => {
     try {
       const docRef = doc(db, "users", uid);
       const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
+      if (docSnap.exists() && mountedRef.current) {
         setUserData(docSnap.data() as UserData);
       }
     } catch (error) {
@@ -95,18 +108,35 @@ export default function PagesLayout({
 
   // Récupère et additionne le compteur RESTOCK et le compteur de transferts (`isReadWeb: false`)
   const fetchNotificationsCount = useCallback(
-    async (activeUser?: User | null) => {
-      try {
-        const targetUser = activeUser ?? auth.currentUser;
-        if (!targetUser) {
-          setBadgeCount(0);
-          return;
-        }
+    async (activeUser?: User | null, options?: { force?: boolean }) => {
+      const targetUser = activeUser ?? auth.currentUser;
+      if (!targetUser) {
+        if (mountedRef.current) setBadgeCount(0);
+        return;
+      }
 
+      if (inFlightRef.current && !options?.force) {
+        return;
+      }
+
+      if (options?.force) {
+        abortRef.current?.abort();
+      }
+
+      inFlightRef.current = true;
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      try {
         const [restockRes, transferCountRes] = await Promise.all([
           getRequestProductNotificationsService(RESTOCK_NOTIFICATION_TYPES),
-          getTransferNotificationsCountService(),
+          getTransferNotificationsCountService({
+            signal: controller.signal,
+            timeoutMs: 15000,
+          }),
         ]);
+
+        if (!mountedRef.current) return;
 
         // Vérifie que la session est toujours active après les requêtes réseau
         if (!auth.currentUser) {
@@ -115,18 +145,38 @@ export default function PagesLayout({
         }
 
         const restockCount = Number(restockRes?.count ?? 0);
-        const transferCount = Number(transferCountRes?.count ?? 0);
-
         const safeRestock = Number.isNaN(restockCount)
           ? 0
           : Math.max(0, restockCount);
+
+        if (transferCountRes?.aborted) {
+          return;
+        }
+
+        if (transferCountRes?.timedOut) {
+          console.warn(
+            "Comptage transferts lent (timeout) : mise à jour partielle avec RESTOCK / dernier compteur conservé.",
+          );
+          setBadgeCount((prev) => Math.max(prev, safeRestock));
+          return;
+        }
+
+        const transferCount = Number(transferCountRes?.count ?? 0);
         const safeTransfer = Number.isNaN(transferCount)
           ? 0
           : Math.max(0, transferCount);
 
         setBadgeCount(safeRestock + safeTransfer);
-      } catch (error) {
-        console.error("Erreur chargement compteur notifications :", error);
+      } catch (error: any) {
+        if (error?.name === "AbortError") {
+          return;
+        }
+        console.warn("Erreur chargement compteur notifications :", error);
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+        }
+        inFlightRef.current = false;
       }
     },
     [],
@@ -138,8 +188,9 @@ export default function PagesLayout({
       if (user) {
         setCurrentUser(user);
         await fetchUserProfile(user.uid);
-        await fetchNotificationsCount(user);
+        await fetchNotificationsCount(user, { force: true });
       } else {
+        abortRef.current?.abort();
         setCurrentUser(null);
         setUserData(null);
         setBadgeCount(0);
@@ -149,7 +200,7 @@ export default function PagesLayout({
     return () => unsubscribe();
   }, [fetchNotificationsCount]);
 
-  // Rafraîchit le badge lors d'un changement de route
+  // Rafraîchit le badge lors d'un changement de route (sans bloquer si un appel est déjà en cours)
   useEffect(() => {
     if (currentUser) {
       fetchNotificationsCount(currentUser);
@@ -160,7 +211,7 @@ export default function PagesLayout({
   useEffect(() => {
     const handleRefresh = () => {
       if (auth.currentUser) {
-        fetchNotificationsCount(auth.currentUser);
+        fetchNotificationsCount(auth.currentUser, { force: true });
       }
     };
 
@@ -192,6 +243,7 @@ export default function PagesLayout({
   }, []);
 
   const handleLogout = async () => {
+    abortRef.current?.abort();
     await signOut(auth);
     router.replace("/login");
   };
@@ -424,7 +476,7 @@ export default function PagesLayout({
           onClose={() => {
             setIsNotificationsOpen(false);
             if (auth.currentUser) {
-              fetchNotificationsCount(auth.currentUser);
+              fetchNotificationsCount(auth.currentUser, { force: true });
             }
           }}
         />
