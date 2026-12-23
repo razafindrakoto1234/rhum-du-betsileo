@@ -12,7 +12,6 @@ import {
   Loader2,
   Package,
   Plus,
-  QrCode,
   Tag,
   Trash2,
   Upload,
@@ -25,6 +24,40 @@ interface ProductModalProps {
   productToEdit?: ProductData | null;
   onClose?: () => void;
   onSuccess?: () => void;
+}
+
+const PRICE_FIELDS: Array<keyof ProductCapacityData> = [
+  "price",
+  "wholesalePrice",
+  "retailPrice",
+];
+
+function createEmptyCapacity(capacity = ""): ProductCapacityData {
+  return {
+    capacity,
+    price: 0,
+    wholesalePrice: 0,
+    retailPrice: 0,
+    status: "AVAILABLE",
+  };
+}
+
+function normalizeCapacityForForm(
+  cap: Partial<ProductCapacityData>,
+): ProductCapacityData {
+  const warehousePrice = Number(cap.price ?? 0);
+  return {
+    idCapacity: cap.idCapacity,
+    capacity: cap.capacity || "",
+    price: Number.isFinite(warehousePrice) ? warehousePrice : 0,
+    wholesalePrice: Number.isFinite(Number(cap.wholesalePrice))
+      ? Number(cap.wholesalePrice)
+      : warehousePrice,
+    retailPrice: Number.isFinite(Number(cap.retailPrice))
+      ? Number(cap.retailPrice)
+      : warehousePrice,
+    status: cap.status || "AVAILABLE",
+  };
 }
 
 export default function ProductModal({
@@ -40,9 +73,9 @@ export default function ProductModal({
   const [description, setDescription] = useState("");
   const [imageURL, setImageURL] = useState("");
 
-  // Liste des capacités associées au produit
+  // Liste des capacités associées au produit (3 prix par capacité)
   const [capacities, setCapacities] = useState<ProductCapacityData[]>([
-    { capacity: "1L", price: 0, status: "AVAILABLE" },
+    createEmptyCapacity("1L"),
   ]);
 
   const [loading, setLoading] = useState(false);
@@ -61,8 +94,8 @@ export default function ProductModal({
       setImageURL(productToEdit.imageURL || "");
       setCapacities(
         productToEdit.capacities?.length
-          ? productToEdit.capacities
-          : [{ capacity: "1L", price: 0, status: "AVAILABLE" }],
+          ? productToEdit.capacities.map(normalizeCapacityForForm)
+          : [createEmptyCapacity("1L")],
       );
     } else {
       resetForm();
@@ -73,7 +106,7 @@ export default function ProductModal({
     setName("");
     setDescription("");
     setImageURL("");
-    setCapacities([{ capacity: "1L", price: 0, status: "AVAILABLE" }]);
+    setCapacities([createEmptyCapacity("1L")]);
     setError(null);
   };
 
@@ -99,10 +132,7 @@ export default function ProductModal({
 
   // --- GESTION DES CAPACITÉS (DYNAMIQUE) ---
   const handleAddCapacity = () => {
-    setCapacities((prev) => [
-      ...prev,
-      { capacity: "", price: 0, status: "AVAILABLE", qrCode: "" },
-    ]);
+    setCapacities((prev) => [...prev, createEmptyCapacity("")]);
   };
 
   const handleRemoveCapacity = (index: number) => {
@@ -116,13 +146,14 @@ export default function ProductModal({
   const handleCapacityChange = (
     index: number,
     field: keyof ProductCapacityData,
-    value: any,
+    value: string | number,
   ) => {
     setCapacities((prev) => {
       const updated = [...prev];
+      const isPriceField = PRICE_FIELDS.includes(field);
       updated[index] = {
         ...updated[index],
-        [field]: field === "price" ? (value === "" ? 0 : Number(value)) : value,
+        [field]: isPriceField ? (value === "" ? 0 : Number(value)) : value,
       };
       return updated;
     });
@@ -143,17 +174,46 @@ export default function ProductModal({
       return;
     }
 
-    // Validation des champs des capacités
+    const formattedCapacities: ProductCapacityData[] = [];
+
     for (let i = 0; i < capacities.length; i++) {
       const cap = capacities[i];
       if (!cap.capacity.trim()) {
         setError(`Veuillez préciser la contenance pour la variante #${i + 1}.`);
         return;
       }
-      if (cap.price < 0) {
-        setError(`Le prix de la capacité '${cap.capacity}' doit être positif.`);
+
+      const warehousePrice = Number(cap.price);
+      const wholesalePrice = Number(cap.wholesalePrice);
+      const retailPrice = Number(cap.retailPrice);
+
+      if (!Number.isFinite(warehousePrice) || warehousePrice < 0) {
+        setError(
+          `Le prix entrepôt de la capacité '${cap.capacity}' doit être positif.`,
+        );
         return;
       }
+      if (!Number.isFinite(wholesalePrice) || wholesalePrice < 0) {
+        setError(
+          `Le prix de gros de la capacité '${cap.capacity}' doit être positif.`,
+        );
+        return;
+      }
+      if (!Number.isFinite(retailPrice) || retailPrice < 0) {
+        setError(
+          `Le prix détail de la capacité '${cap.capacity}' doit être positif.`,
+        );
+        return;
+      }
+
+      formattedCapacities.push({
+        idCapacity: cap.idCapacity,
+        capacity: cap.capacity.trim(),
+        price: warehousePrice,
+        wholesalePrice,
+        retailPrice,
+        status: cap.status || "AVAILABLE",
+      });
     }
 
     setLoading(true);
@@ -165,10 +225,10 @@ export default function ProductModal({
           name: name.trim(),
           description: description.trim(),
           imageURL,
-          capacities,
+          capacities: formattedCapacities,
         });
 
-        setConfirmedProductName(name);
+        setConfirmedProductName(name.trim());
         resetForm();
         if (onSuccess) onSuccess();
         setShowUpdateSuccessModal(true);
@@ -177,18 +237,18 @@ export default function ProductModal({
           name: name.trim(),
           description: description.trim(),
           imageURL,
-          capacities,
+          capacities: formattedCapacities,
         };
         await createProduct(payload);
 
-        setConfirmedProductName(name);
+        setConfirmedProductName(name.trim());
         resetForm();
         if (onSuccess) onSuccess();
         setShowAddSuccessModal(true);
       }
     } catch (err: any) {
       setError(
-        err.message ||
+        err?.message ||
           `Erreur lors de la ${
             isEditing ? "modification" : "création"
           } du produit.`,
@@ -228,7 +288,7 @@ export default function ProductModal({
     <>
       {isOpen && !showAddSuccessModal && !showUpdateSuccessModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-2xl w-full shadow-2xl border border-slate-100 overflow-hidden my-8">
+          <div className="bg-white rounded-2xl max-w-3xl w-full shadow-2xl border border-slate-100 overflow-hidden my-8">
             {/* En-tête */}
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/50">
               <div className="flex items-center gap-3">
@@ -241,8 +301,8 @@ export default function ProductModal({
                   </h2>
                   <p className="text-xs text-slate-500">
                     {isEditing
-                      ? "Mettre à jour les informations et capacités"
-                      : "Créer un produit avec ses différentes capacités"}
+                      ? "Mettre à jour les informations, capacités et tarifs"
+                      : "Créer un produit avec ses capacités et les 3 tarifs"}
                   </p>
                 </div>
               </div>
@@ -344,7 +404,7 @@ export default function ProductModal({
               <div className="space-y-3 pt-2 border-t border-slate-100">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider">
-                    Formats / Capacités & Prix
+                    Formats / Capacités & Tarifs (Entrepôt, Gros, Détail)
                   </h3>
                   <button
                     type="button"
@@ -357,13 +417,13 @@ export default function ProductModal({
                   </button>
                 </div>
 
-                <div className="space-y-3 max-h-60 overflow-y-auto pr-1">
+                <div className="space-y-3 max-h-72 overflow-y-auto pr-1">
                   {capacities.map((cap, index) => (
                     <div
-                      key={index}
-                      className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-xl space-y-3 relative"
+                      key={cap.idCapacity || index}
+                      className="p-3.5 bg-slate-50 border border-slate-200/80 rounded-xl space-y-3"
                     >
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                         {/* Contenance */}
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -386,21 +446,77 @@ export default function ProductModal({
                           />
                         </div>
 
-                        {/* Prix */}
+                        {/* Prix entrepôt */}
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                            Prix (Ar) <span className="text-rose-500">*</span>
+                            Entrepôt (Ar){" "}
+                            <span className="text-rose-500">*</span>
                           </label>
                           <div className="relative">
                             <Tag className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
                             <input
                               type="number"
-                              placeholder="Ex: 2000"
+                              min={0}
+                              placeholder="Ex: 1500"
                               value={cap.price || ""}
                               onChange={(e) =>
                                 handleCapacityChange(
                                   index,
                                   "price",
+                                  e.target.value,
+                                )
+                              }
+                              disabled={loading}
+                              className="w-full pl-8 pr-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+                              required
+                            />
+                          </div>
+                        </div>
+
+                        {/* Prix de gros POS */}
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Gros POS (Ar){" "}
+                            <span className="text-rose-500">*</span>
+                          </label>
+                          <div className="relative">
+                            <Tag className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                            <input
+                              type="number"
+                              min={0}
+                              placeholder="Ex: 1800"
+                              value={cap.wholesalePrice || ""}
+                              onChange={(e) =>
+                                handleCapacityChange(
+                                  index,
+                                  "wholesalePrice",
+                                  e.target.value,
+                                )
+                              }
+                              disabled={loading}
+                              className="w-full pl-8 pr-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs text-slate-900 focus:outline-none focus:border-blue-600"
+                              required
+                            />
+                          </div>
+                        </div>
+
+                        {/* Prix détail / unitaire POS */}
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                            Détail POS (Ar){" "}
+                            <span className="text-rose-500">*</span>
+                          </label>
+                          <div className="relative">
+                            <Tag className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                            <input
+                              type="number"
+                              min={0}
+                              placeholder="Ex: 2000"
+                              value={cap.retailPrice || ""}
+                              onChange={(e) =>
+                                handleCapacityChange(
+                                  index,
+                                  "retailPrice",
                                   e.target.value,
                                 )
                               }
@@ -435,20 +551,20 @@ export default function ProductModal({
                         </div>
                       </div>
 
-                      {/* Code-barres / QR Code & Bouton Suppression */}
-                      <div className="flex items-center gap-3">
-                        {capacities.length > 1 && (
+                      {capacities.length > 1 && (
+                        <div className="flex justify-end">
                           <button
                             type="button"
                             onClick={() => handleRemoveCapacity(index)}
                             disabled={loading}
-                            className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-rose-600 hover:bg-rose-50 rounded-lg transition"
                             title="Supprimer cette capacité"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Supprimer</span>
                           </button>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

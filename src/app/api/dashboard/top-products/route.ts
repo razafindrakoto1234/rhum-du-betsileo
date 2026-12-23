@@ -2,9 +2,12 @@ import { verifyAdminRequest } from "@/lib/auth/verify-admin";
 import { adminDb } from "@/lib/firebase/firebaseAdmin";
 import { NextResponse } from "next/server";
 
+// Force l'exécution dynamique à chaque requête (pas de mise en cache statique Next.js)
 export const dynamic = "force-dynamic";
 
+// Durée de vie du cache mémoire pour le catalogue produits (30 secondes)
 const CACHE_TTL_MS = 30_000;
+// Limite Firestore pour les requêtes utilisant l'opérateur "in"
 const IN_QUERY_CHUNK_SIZE = 30;
 
 export interface TopProductItem {
@@ -34,9 +37,13 @@ type CatalogPayload = {
   totalProducts: number;
 };
 
+// Cache mémoire léger côté serveur pour éviter de relire tout le catalogue en boucle
 let cachedCatalog: CatalogPayload | null = null;
 let catalogExpiresAt = 0;
 
+/**
+ * Convertit une valeur quelconque en nombre fini valide (0 en cas d'échec).
+ */
 function toFiniteNumber(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim() !== "") {
@@ -46,12 +53,19 @@ function toFiniteNumber(value: unknown): number {
   return 0;
 }
 
+/**
+ * Convertit une valeur en chaîne nettoyée (ou chaîne vide).
+ */
 function readString(value: unknown): string {
   if (typeof value === "string") return value.trim();
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return "";
 }
 
+/**
+ * Retourne la première valeur chaîne non vide trouvée parmi une liste de clés candidates.
+ * Permet de tolérer les variations de nommage entre documents Firestore.
+ */
 function pickString(obj: DocRecord, keys: string[]): string {
   for (const key of keys) {
     const val = readString(obj[key]);
@@ -60,6 +74,10 @@ function pickString(obj: DocRecord, keys: string[]): string {
   return "";
 }
 
+/**
+ * Normalise un libellé de capacité (ex: "75cl" -> "75CL")
+ * et ignore les mots génériques d'emballage.
+ */
 function normalizeCapacityLabel(raw: string): string {
   const clean = raw.trim();
   if (!clean) return "";
@@ -73,6 +91,9 @@ function normalizeCapacityLabel(raw: string): string {
   return clean.toUpperCase().replace(",", ".");
 }
 
+/**
+ * Normalise une clé technique de capacité (ex: "cap_1" -> "cap-1").
+ */
 function normalizeCapKey(raw: string): string {
   const clean = raw.trim().toLowerCase();
   if (!clean) return "default";
@@ -81,6 +102,10 @@ function normalizeCapKey(raw: string): string {
   return clean;
 }
 
+/**
+ * Extrait et déduplique la liste des capacités d'un document produit,
+ * qu'elles soient stockées sous forme de tableau ou d'objet.
+ */
 function extractCapacities(data: DocRecord): string[] {
   const raw = data.capacities;
   const values: string[] = [];
@@ -112,6 +137,7 @@ function extractCapacities(data: DocRecord): string[] {
     for (const entry of Object.values(raw as DocRecord)) pushEntry(entry);
   }
 
+  // Déduplication insensible à la casse
   const seen = new Map<string, string>();
   for (const cap of values) {
     const key = cap.toLowerCase();
@@ -120,6 +146,10 @@ function extractCapacities(data: DocRecord): string[] {
   return Array.from(seen.values());
 }
 
+/**
+ * Tente d'extraire `productId` et `capacityKey` depuis un ID de stock composite
+ * (ex: "posId_productId_cap-0"). Sert de secours si les champs ne sont pas présents.
+ */
 function parseStockIdProduct(stockId: string): {
   productId: string;
   capacityKey: string;
@@ -141,6 +171,9 @@ function parseStockIdProduct(stockId: string): {
   };
 }
 
+/**
+ * Découpe un tableau en sous-tableaux de taille fixe (utile pour les filtres Firestore `in`).
+ */
 function chunkArray<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -149,11 +182,18 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+/**
+ * GET /api/dashboard/top-products
+ * Retourne le catalogue de base des produits (avec leurs capacités fusionnées)
+ * pour initialiser le graphique avant le calcul des volumes vendus.
+ */
 export async function GET(request: Request) {
   try {
+    // 1. Vérification des privilèges administrateur
     const authResult = await verifyAdminRequest(request);
     if (authResult instanceof NextResponse) return authResult;
 
+    // 2. Retour immédiat depuis le cache mémoire si valide et non forcé
     const { searchParams } = new URL(request.url);
     const forceRefresh = searchParams.get("refresh") === "1";
     const now = Date.now();
@@ -165,6 +205,7 @@ export async function GET(request: Request) {
       );
     }
 
+    // 3. Lecture allégée de la collection `products` (avec repli sur `Products`)
     let snap = await adminDb
       .collection("products")
       .select("idProduct", "productId", "name", "title", "label", "capacities")
@@ -184,6 +225,7 @@ export async function GET(request: Request) {
         .get();
     }
 
+    // 4. Construction et déduplication des entrées produits par nom
     const byKey = new Map<string, TopProductItem>();
 
     for (const doc of snap.docs) {
@@ -202,6 +244,7 @@ export async function GET(request: Request) {
 
       const existing = byKey.get(dedupKey);
       if (existing) {
+        // Fusionne les capacités si un doublon de nom existe
         const merged = new Map<string, string>();
         for (const c of existing.capacities) merged.set(c.toLowerCase(), c);
         for (const c of capacities) merged.set(c.toLowerCase(), c);
@@ -225,6 +268,7 @@ export async function GET(request: Request) {
       }
     }
 
+    // 5. Tri alphabétique des produits
     const products = Array.from(byKey.values()).sort((a, b) =>
       a.name.localeCompare(b.name, "fr", { sensitivity: "base" }),
     );
@@ -235,6 +279,7 @@ export async function GET(request: Request) {
       totalProducts: products.length,
     };
 
+    // 6. Mise en cache uniquement si des produits ont été trouvés
     if (products.length > 0) {
       cachedCatalog = payload;
       catalogExpiresAt = now + CACHE_TTL_MS;
@@ -257,11 +302,18 @@ export async function GET(request: Request) {
   }
 }
 
+/**
+ * POST /api/dashboard/top-products
+ * Calcule les volumes vendus et parts de vente pour une liste de `productIds`,
+ * en couvrant à la fois les ventes POS et les ventes effectuées depuis l'entrepôt.
+ */
 export async function POST(request: Request) {
   try {
+    // 1. Vérification des privilèges administrateur
     const authResult = await verifyAdminRequest(request);
     if (authResult instanceof NextResponse) return authResult;
 
+    // 2. Extraction et déduplication des identifiants produits reçus
     const body = (await request.json().catch(() => ({}))) as {
       productIds?: unknown;
     };
@@ -283,12 +335,13 @@ export async function POST(request: Request) {
     }
 
     const productIdSet = new Set(productIds);
+    // Table de correspondance : ID de document de stock -> { productId, capacityKey }
     const stockToProduct = new Map<
       string,
       { productId: string; capacityKey: string }
     >();
 
-    // 1. Trouver les documents POSStocks et stocks correspondant aux productIds demandés
+    // 3. Recherche des documents de stock (POS et Entrepôt) associés aux produits demandés
     const idChunks = chunkArray(productIds, IN_QUERY_CHUNK_SIZE);
 
     const registerStockSnap = (snap: FirebaseFirestore.QuerySnapshot) => {
@@ -306,68 +359,144 @@ export async function POST(request: Request) {
             parsed?.capacityKey ||
             "default",
         );
-        stockToProduct.set(doc.id.trim(), {
-          productId: pid,
-          capacityKey: capKey,
-        });
+
+        const stockEntry = { productId: pid, capacityKey: capKey };
+        // Enregistre l'ID du document Firestore
+        stockToProduct.set(doc.id.trim(), stockEntry);
+
+        // Enregistre aussi l'ID interne s'il diffère de doc.id
+        const internalId = pickString(data, [
+          "idStock",
+          "idPOSStock",
+          "idWarehouseStock",
+        ]);
+        if (internalId) {
+          stockToProduct.set(internalId, stockEntry);
+        }
+      }
+    };
+
+    // Exécute une requête sur une collection de stocks sans faire échouer toute la route si elle n'existe pas
+    const safeQueryStocks = async (
+      collectionName: string,
+      field: "idProduct" | "productId",
+      chunk: string[],
+    ) => {
+      try {
+        const snap = await adminDb
+          .collection(collectionName)
+          .where(field, "in", chunk)
+          .select(
+            "idProduct",
+            "productId",
+            "idCapacity",
+            "capacityId",
+            "idStock",
+            "idPOSStock",
+            "idWarehouseStock",
+          )
+          .get();
+        registerStockSnap(snap);
+      } catch {
+        // Collection absente ou champ non indexé : ignoré silencieusement
       }
     };
 
     await Promise.all(
       idChunks.flatMap((chunk) => [
-        adminDb
-          .collection("POSStocks")
-          .where("idProduct", "in", chunk)
-          .select("idProduct", "idCapacity")
-          .get()
-          .then(registerStockSnap),
-        adminDb
-          .collection("stocks")
-          .where("idProduct", "in", chunk)
-          .select("idProduct", "idCapacity")
-          .get()
-          .then(registerStockSnap),
+        safeQueryStocks("POSStocks", "idProduct", chunk),
+        safeQueryStocks("stocks", "idProduct", chunk),
+        safeQueryStocks("warehouseStocks", "idProduct", chunk),
+        safeQueryStocks("POSStocks", "productId", chunk),
+        safeQueryStocks("stocks", "productId", chunk),
+        safeQueryStocks("warehouseStocks", "productId", chunk),
       ]),
     );
 
-    // 2. Récupérer les SaleItems ciblés par posStock / stock (sans toucher à Sales)
+    // 4. Collecte des `SaleItems` via les références de stock ET via `idProduct`/`productId` direct
+    // Utilise une Map indexée par doc.id pour éviter de compter deux fois la même ligne de vente
     const stockIds = Array.from(stockToProduct.keys());
     const saleItemDocs = new Map<string, DocRecord>();
 
-    const collectSaleItems = async (
-      field: "posStock" | "stock",
+    const collectSaleItemsByRef = async (
+      field: "posStock" | "stock" | "idWarehouseStock" | "warehouseStock",
       ids: string[],
     ) => {
       for (const chunk of chunkArray(ids, IN_QUERY_CHUNK_SIZE)) {
-        const snap = await adminDb
-          .collection("SaleItems")
-          .where(field, "in", chunk)
-          .select(
-            "quantity",
-            "qty",
-            "quantite",
-            "posStock",
-            "stock",
-            "idProduct",
-            "idCapacity",
-          )
-          .get();
-        for (const doc of snap.docs) {
-          saleItemDocs.set(doc.id, (doc.data() ?? {}) as DocRecord);
+        try {
+          const snap = await adminDb
+            .collection("SaleItems")
+            .where(field, "in", chunk)
+            .select(
+              "quantity",
+              "qty",
+              "quantite",
+              "posStock",
+              "stock",
+              "idWarehouseStock",
+              "warehouseStock",
+              "idProduct",
+              "productId",
+              "idCapacity",
+            )
+            .get();
+          for (const doc of snap.docs) {
+            saleItemDocs.set(doc.id, (doc.data() ?? {}) as DocRecord);
+          }
+        } catch {
+          // Champ absent dans certains documents
+        }
+      }
+    };
+
+    // Repli direct par produit pour capturer les ventes entrepôt sans champ `posStock`/`stock`
+    const collectSaleItemsByProduct = async (
+      field: "idProduct" | "productId",
+      ids: string[],
+    ) => {
+      for (const chunk of chunkArray(ids, IN_QUERY_CHUNK_SIZE)) {
+        try {
+          const snap = await adminDb
+            .collection("SaleItems")
+            .where(field, "in", chunk)
+            .select(
+              "quantity",
+              "qty",
+              "quantite",
+              "posStock",
+              "stock",
+              "idWarehouseStock",
+              "warehouseStock",
+              "idProduct",
+              "productId",
+              "idCapacity",
+            )
+            .get();
+          for (const doc of snap.docs) {
+            if (!saleItemDocs.has(doc.id)) {
+              saleItemDocs.set(doc.id, (doc.data() ?? {}) as DocRecord);
+            }
+          }
+        } catch {
+          // Champ absent dans certains documents
         }
       }
     };
 
     await Promise.all([
-      stockIds.length > 0
-        ? collectSaleItems("posStock", stockIds)
-        : Promise.resolve(),
-      stockIds.length > 0
-        ? collectSaleItems("stock", stockIds)
-        : Promise.resolve(),
+      ...(stockIds.length > 0
+        ? [
+            collectSaleItemsByRef("posStock", stockIds),
+            collectSaleItemsByRef("stock", stockIds),
+            collectSaleItemsByRef("idWarehouseStock", stockIds),
+            collectSaleItemsByRef("warehouseStock", stockIds),
+          ]
+        : []),
+      collectSaleItemsByProduct("idProduct", productIds),
+      collectSaleItemsByProduct("productId", productIds),
     ]);
 
-    // 3. Agréger les statistiques par productId
+    // 5. Initialisation de la map des statistiques pour chaque produit demandé
     const statsMap: Record<string, ProductSalesStat> = {};
     for (const pid of productIds) {
       statsMap[pid] = {
@@ -379,29 +508,40 @@ export async function POST(request: Request) {
       };
     }
 
+    // 6. Agrégation des quantités vendues par produit et par capacité
     let grandTotal = 0;
 
     for (const data of saleItemDocs.values()) {
       const qty = toFiniteNumber(data.quantity ?? data.qty ?? data.quantite);
       if (qty <= 0) continue;
 
-      const posStockRef = pickString(data, ["posStock", "idPOSStock"]);
-      const stockRef = pickString(data, ["stock", "idStock"]);
+      // Résolution du produit via la référence stock (POS ou entrepôt) ou directement via idProduct
+      const stockRef = pickString(data, [
+        "posStock",
+        "idPOSStock",
+        "stock",
+        "idStock",
+        "idWarehouseStock",
+        "warehouseStock",
+      ]);
+
       const stockMatch =
-        (posStockRef ? stockToProduct.get(posStockRef) : undefined) ||
         (stockRef ? stockToProduct.get(stockRef) : undefined) ||
-        (posStockRef ? parseStockIdProduct(posStockRef) : null) ||
         (stockRef ? parseStockIdProduct(stockRef) : null);
 
       const directPid = pickString(data, ["idProduct", "productId"]);
       const pid =
-        stockMatch?.productId ||
-        (directPid && productIdSet.has(directPid) ? directPid : "");
+        stockMatch?.productId && productIdSet.has(stockMatch.productId)
+          ? stockMatch.productId
+          : directPid && productIdSet.has(directPid)
+            ? directPid
+            : "";
 
       if (!pid || !statsMap[pid]) continue;
 
+      // Clé de capacité associée à la ligne de vente
       const capKey = normalizeCapKey(
-        pickString(data, ["idCapacity"]) ||
+        pickString(data, ["idCapacity", "capacityId"]) ||
           stockMatch?.capacityKey ||
           "default",
       );
@@ -413,6 +553,7 @@ export async function POST(request: Request) {
       grandTotal += qty;
     }
 
+    // 7. Calcul du pourcentage de part de marché de chaque produit sur le volume total
     for (const pid of productIds) {
       const entry = statsMap[pid];
       entry.sharePercent =

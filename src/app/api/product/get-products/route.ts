@@ -4,6 +4,18 @@ import { ProductData } from "@/types/product";
 import { ProductCapacityData } from "@/types/productCapacity";
 import { NextResponse } from "next/server";
 
+// Parse un prix en nombre fini >= 0 avec repli éventuel
+function parsePrice(value: unknown, fallback = 0): number {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value.replace(/\s+/g, "").replace(",", "."));
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return fallback;
+}
+
 export async function GET(request: Request) {
   try {
     // 1. Vérification des privilèges
@@ -14,7 +26,9 @@ export async function GET(request: Request) {
 
     // 2. Extraction des paramètres de pagination
     const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get("limit") || "6", 10);
+    const parsedLimit = parseInt(searchParams.get("limit") || "6", 10);
+    const limit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 6;
     const lastId = searchParams.get("lastId");
 
     // 3. Construction de la requête Firestore
@@ -39,22 +53,32 @@ export async function GET(request: Request) {
     const hasMore = docs.length > limit;
     const visibleDocs = hasMore ? docs.slice(0, limit) : docs;
 
-    // 4. Mappage vers le nouveau format de données
+    // 4. Mappage vers le format de données avec les 3 prix par capacité
     const products: ProductData[] = visibleDocs.map((doc) => {
       const data = doc.data();
 
-      // Formatage sécurisé des capacités
       const rawCapacities = Array.isArray(data.capacities)
         ? data.capacities
         : [];
+
       const capacities: ProductCapacityData[] = rawCapacities.map(
-        (cap: any) => ({
-          idCapacity: cap.idCapacity || "",
-          capacity: cap.capacity || "",
-          price: Number(cap.price) || 0,
-          status: cap.status || "AVAILABLE",
-          qrCode: cap.qrCode || "",
-        }),
+        (cap: any) => {
+          // Prix entrepôt (référence historique)
+          const warehousePrice = parsePrice(cap.price, 0);
+          // Prix de gros POS (fallback sur `price` si absent)
+          const wholesalePrice = parsePrice(cap.wholesalePrice, warehousePrice);
+          // Prix détail / unitaire POS (fallback sur `price` si absent)
+          const retailPrice = parsePrice(cap.retailPrice, warehousePrice);
+
+          return {
+            idCapacity: cap.idCapacity || "",
+            capacity: cap.capacity || "",
+            price: warehousePrice,
+            wholesalePrice,
+            retailPrice,
+            status: cap.status || "AVAILABLE",
+          };
+        },
       );
 
       return {
@@ -77,7 +101,6 @@ export async function GET(request: Request) {
     let outOfStockCount = 0;
     let discontinuedCount = 0;
 
-    // Récupération globale légère pour les statistiques
     const allProductsSnap = await adminDb.collection("products").get();
     allProductsSnap.docs.forEach((doc) => {
       const pData = doc.data();
@@ -115,7 +138,7 @@ export async function GET(request: Request) {
     console.error("Erreur serveur API get-products :", error);
     return NextResponse.json(
       {
-        error: error.message || "Erreur lors de la récupération des produits.",
+        error: error?.message || "Erreur lors de la récupération des produits.",
       },
       { status: 500 },
     );

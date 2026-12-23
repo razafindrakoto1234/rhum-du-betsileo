@@ -41,6 +41,12 @@ export default function Product() {
 
   const PAGE_LIMIT = 6;
 
+  const formatAmount = (amount: number | undefined): string => {
+    const safeAmount =
+      typeof amount === "number" && Number.isFinite(amount) ? amount : 0;
+    return `Ar ${safeAmount.toLocaleString("fr-FR")}`;
+  };
+
   const fetchOrSearchProducts = useCallback(
     async (term: string, page: number, cursor: string | null) => {
       setLoading(true);
@@ -265,27 +271,52 @@ export default function Product() {
                       {product.description || "Aucune description fournie."}
                     </p>
 
-                    {/* Liste des Capacités avec leurs Prix respectifs */}
+                    {/* Liste des Capacités avec leurs 3 Prix (Entrepôt, Gros POS, Détail POS) */}
                     {capacitiesList.length > 0 && (
-                      <div className="mt-3 flex flex-wrap gap-1.5 max-h-20 overflow-y-auto pr-1">
-                        {capacitiesList.map((cap, cIdx) => (
-                          <div
-                            key={cap.idCapacity || `cap-${cIdx}`}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-slate-50 border border-slate-100 rounded-lg text-xs"
-                          >
-                            <span className="font-medium text-slate-700">
-                              {cap.capacity} :
-                            </span>
-                            <span className="font-bold text-blue-600">
-                              Ar {cap.price.toLocaleString("fr-FR")}
-                            </span>
-                          </div>
-                        ))}
+                      <div className="mt-3 space-y-2 max-h-36 overflow-y-auto pr-1">
+                        {capacitiesList.map((cap, cIdx) => {
+                          const warehousePrice = Number(cap.price) || 0;
+                          const wholesalePrice =
+                            typeof cap.wholesalePrice === "number"
+                              ? cap.wholesalePrice
+                              : warehousePrice;
+                          const retailPrice =
+                            typeof cap.retailPrice === "number"
+                              ? cap.retailPrice
+                              : warehousePrice;
+
+                          return (
+                            <div
+                              key={cap.idCapacity || `cap-${cIdx}`}
+                              className="rounded-xl bg-slate-50 border border-slate-100 px-3 py-2 text-xs space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-slate-800">
+                                  {cap.capacity}
+                                </span>
+                                <span className="text-[11px] font-medium text-slate-500">
+                                  Entrepôt :{" "}
+                                  <strong className="text-slate-800 tabular-nums">
+                                    {formatAmount(warehousePrice)}
+                                  </strong>
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-semibold text-sky-700 tabular-nums">
+                                  Gros POS : {formatAmount(wholesalePrice)}
+                                </span>
+                                <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 tabular-nums">
+                                  Détail POS : {formatAmount(retailPrice)}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
 
-                  {/* Actions (Modifier / Supprimer) */}
                   {/* Actions (Modifier / Supprimer) */}
                   <div className="flex items-center justify-end gap-2 mt-4 pt-3 border-t border-slate-100">
                     <button

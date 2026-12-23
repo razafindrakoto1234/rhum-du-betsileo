@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { ProductData } from "@/types/product";
 import { WarehouseData, WarehouseStockData } from "@/types/warehouse";
-import { listenWarehouseStock } from "@/lib/service/warehouseStock/listenWarehouseStock";
+import { getWarehouseCapacityStock } from "@/lib/service/warehouseStock/getWarehouseCapacityStock";
 import { getWarehouses } from "@/lib/service/warehouse/get-warehouse-service";
 import StockTransfersModal from "./stockTransferModal";
 
@@ -44,10 +44,15 @@ export default function SelectWarehouseTransferModal({
   const [warehouseStocks, setWarehouseStocks] = useState<WarehouseStockData[]>(
     [],
   );
-  const [listening, setListening] = useState<boolean>(false);
+  const [stockTotals, setStockTotals] = useState({
+    cartons: 0,
+    bottlesVrac: 0,
+    totalBottles: 0,
+  });
+  const [loadingStock, setLoadingStock] = useState<boolean>(false);
   const [error, setError] = useState<string>("");
 
-  // État interne pour ouvrir `StockTransfersModal` avec l'entrepôt source et ses stocks
+  // État interne pour ouvrir `StockTransfersModal` avec l'entrepôt source et ses stocks filtrés
   const [isTransferModalOpen, setIsTransferModalOpen] =
     useState<boolean>(false);
   const [confirmedWarehouse, setConfirmedWarehouse] =
@@ -67,6 +72,7 @@ export default function SelectWarehouseTransferModal({
       setError("");
       setSelectedWarehouseId("");
       setWarehouseStocks([]);
+      setStockTotals({ cartons: 0, bottlesVrac: 0, totalBottles: 0 });
       setIsTransferModalOpen(false);
       setConfirmedWarehouse(null);
       setConfirmedStocks([]);
@@ -102,60 +108,74 @@ export default function SelectWarehouseTransferModal({
     };
   }, [isOpen]);
 
-  // Écoute le stock du produit dans l'entrepôt sélectionné en temps réel
+  const selectedCapacity = product?.capacities?.find(
+    (c) => c.idCapacity === capacityId,
+  );
+
+  // Récupère le stock exact de la capacité sélectionnée dans l'entrepôt choisi
   useEffect(() => {
     if (
       !isOpen ||
       isTransferModalOpen ||
       !selectedWarehouseId ||
-      !product?.idProduct
+      !product?.idProduct ||
+      !capacityId
     ) {
       setWarehouseStocks([]);
-      setListening(false);
+      setStockTotals({ cartons: 0, bottlesVrac: 0, totalBottles: 0 });
+      setLoadingStock(false);
       return;
     }
 
-    setListening(true);
+    let isMounted = true;
+    setLoadingStock(true);
     setError("");
 
-    const stopListening = listenWarehouseStock(
-      {
-        idWarehouse: selectedWarehouseId,
-        idProduct: product.idProduct,
-      },
-      (stocks) => {
-        setWarehouseStocks(stocks);
-        setListening(false);
-      },
-      (err) => {
-        setError(err.message || "Erreur lors de l'écoute du stock entrepôt.");
-        setListening(false);
-      },
-    );
+    getWarehouseCapacityStock({
+      idWarehouse: selectedWarehouseId,
+      idProduct: product.idProduct,
+      idCapacity: capacityId,
+      capacityLabel: selectedCapacity?.capacity,
+    })
+      .then((res) => {
+        if (!isMounted) return;
+        setWarehouseStocks(res.data || []);
+        setStockTotals(
+          res.totals || { cartons: 0, bottlesVrac: 0, totalBottles: 0 },
+        );
+        setLoadingStock(false);
+      })
+      .catch((err: any) => {
+        if (!isMounted) return;
+        setError(
+          err?.message || "Erreur lors de la vérification du stock entrepôt.",
+        );
+        setWarehouseStocks([]);
+        setStockTotals({ cartons: 0, bottlesVrac: 0, totalBottles: 0 });
+        setLoadingStock(false);
+      });
 
-    return () => stopListening();
-  }, [isOpen, isTransferModalOpen, selectedWarehouseId, product?.idProduct]);
+    return () => {
+      isMounted = false;
+    };
+  }, [
+    isOpen,
+    isTransferModalOpen,
+    selectedWarehouseId,
+    product?.idProduct,
+    capacityId,
+    selectedCapacity?.capacity,
+  ]);
 
   if (!product) return null;
 
-  const totalCartonsInWarehouse = warehouseStocks.reduce(
-    (sum, item: any) => sum + Number(item.cartonQuantity ?? 0),
-    0,
-  );
-
-  const totalBottlesVracInWarehouse = warehouseStocks.reduce(
-    (sum, item: any) => sum + Number(item.bottleQuantity ?? 0),
-    0,
-  );
-
-  const totalProductBottlesInWarehouse = warehouseStocks.reduce(
-    (sum, item: any) => sum + Number(item.totalBottles ?? 0),
-    0,
-  );
+  const totalCartonsInWarehouse = stockTotals.cartons;
+  const totalBottlesVracInWarehouse = stockTotals.bottlesVrac;
+  const totalProductBottlesInWarehouse = stockTotals.totalBottles;
 
   const isBelowMinimumThreshold =
     Boolean(selectedWarehouseId) &&
-    !listening &&
+    !loadingStock &&
     totalProductBottlesInWarehouse < MIN_WAREHOUSE_BOTTLES;
 
   const selectedWarehouse = warehouses.find(
@@ -172,7 +192,7 @@ export default function SelectWarehouseTransferModal({
       return;
     }
 
-    if (listening) {
+    if (loadingStock) {
       setError("Veuillez patienter pendant la vérification du stock.");
       return;
     }
@@ -234,13 +254,20 @@ export default function SelectWarehouseTransferModal({
               </button>
             </div>
 
-            <div className="bg-slate-50 border border-slate-100 rounded-2xl p-3.5">
-              <span className="text-[10px] font-bold uppercase text-slate-400">
-                Produit concerné
-              </span>
-              <h3 className="text-sm font-bold text-slate-800">
-                {product.name}
-              </h3>
+            <div className="bg-slate-50 border border-slate-100 rounded-2xl p-3.5 flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-bold uppercase text-slate-400">
+                  Produit concerné
+                </span>
+                <h3 className="text-sm font-bold text-slate-800">
+                  {product.name}
+                </h3>
+              </div>
+              {selectedCapacity?.capacity && (
+                <span className="px-2.5 py-1 bg-blue-50 text-blue-700 border border-blue-100 rounded-lg text-xs font-bold">
+                  {selectedCapacity.capacity}
+                </span>
+              )}
             </div>
 
             {error && (
@@ -287,11 +314,11 @@ export default function SelectWarehouseTransferModal({
                 >
                   <div className="flex items-center justify-between">
                     <span className="font-semibold">
-                      {listening
+                      {loadingStock
                         ? "Vérification du stock..."
-                        : "Stock disponible dans l'entrepôt :"}
+                        : `Stock disponible (${selectedCapacity?.capacity || "capacité"}) :`}
                     </span>
-                    {listening ? (
+                    {loadingStock ? (
                       <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
                     ) : (
                       <span
@@ -306,7 +333,7 @@ export default function SelectWarehouseTransferModal({
                     )}
                   </div>
 
-                  {!listening && (
+                  {!loadingStock && (
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white/80 text-blue-800 rounded-lg text-[11px] font-bold border border-blue-200/70">
                         <Box className="w-3 h-3 text-blue-600" />
@@ -344,7 +371,7 @@ export default function SelectWarehouseTransferModal({
                   disabled={
                     !selectedWarehouseId ||
                     loadingWarehouses ||
-                    listening ||
+                    loadingStock ||
                     isBelowMinimumThreshold
                   }
                   className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold transition flex items-center justify-center gap-2 shadow-md disabled:opacity-50 disabled:cursor-not-allowed"

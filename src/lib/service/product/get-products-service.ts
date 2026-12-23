@@ -42,9 +42,10 @@ export async function getProducts(
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
     },
+    cache: "no-store",
   });
 
-  const result = await response.json();
+  const result = (await response.json()) as PaginatedProductsResponse;
 
   if (!response.ok || !result.success) {
     throw new Error(
@@ -52,5 +53,30 @@ export async function getProducts(
     );
   }
 
-  return result;
+  // Normalise côté client pour garantir que `wholesalePrice` et `retailPrice` sont toujours présents
+  const normalizedData: ProductData[] = (result.data || []).map((product) => ({
+    ...product,
+    capacities: (product.capacities || []).map((cap) => {
+      const warehousePrice = Number(cap.price) || 0;
+      return {
+        ...cap,
+        price: warehousePrice,
+        wholesalePrice:
+          typeof cap.wholesalePrice === "number" &&
+          Number.isFinite(cap.wholesalePrice)
+            ? cap.wholesalePrice
+            : warehousePrice,
+        retailPrice:
+          typeof cap.retailPrice === "number" &&
+          Number.isFinite(cap.retailPrice)
+            ? cap.retailPrice
+            : warehousePrice,
+      };
+    }),
+  }));
+
+  return {
+    ...result,
+    data: normalizedData,
+  };
 }
